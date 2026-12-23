@@ -1,4 +1,21 @@
 const $ = id => document.getElementById(id)
+const themeButtons = document.querySelectorAll('.theme button')
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme
+  for (const button of themeButtons) {
+    button.setAttribute('aria-pressed', button.dataset.theme === theme)
+  }
+}
+
+applyTheme(load('theme') === 'light' ? 'light' : 'dark')
+for (const button of themeButtons) {
+  button.onclick = () => {
+    applyTheme(button.dataset.theme)
+    store('theme', button.dataset.theme)
+  }
+}
+
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 const examples = [
   ['GET', 'Service status', 'status?region=us-east&code=200'],
@@ -11,8 +28,17 @@ const examples = [
   body: method === 'POST' ? '{\n  "message": "Hello from API Exchange"\n}' : ''
 }))
 
-const saved = load('saved')
-const runs = load('runs')
+// Public examples are sent only when the user clicks Send.
+const live = [
+  ['GitHub · Node.js', 'https://api.github.com/repos/nodejs/node'],
+  ['NY Fed · Fed funds rate', 'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/1.json']
+].map(([name, url], i) => ({
+  id: 'live' + i, method: 'GET', name, url,
+  headers: [['Accept', 'application/json']], format: 'JSON', body: ''
+}))
+
+const saved = []
+const runs = []
 let current, historyMode = false, view = 0, response, pending, timer
 
 function load(key) {
@@ -44,8 +70,12 @@ function node(tag, text, className = '') {
 function tabs(id, onChange) {
   const buttons = [...$(id).children]
   buttons.forEach((button, i) => {
+    button.setAttribute('aria-pressed', i === 0)
     button.onclick = () => {
-      buttons.forEach(other => other.classList.toggle('active', other === button))
+      buttons.forEach(other => {
+        other.classList.toggle('active', other === button)
+        other.setAttribute('aria-pressed', other === button)
+      })
       onChange(i)
     }
   })
@@ -78,14 +108,21 @@ function renderLibrary() {
       button.classList.toggle('chosen', item.id === current)
       button.title = item.url
       button.append(node('b', item.method, item.method), node('span', item.name))
-      button.onclick = () => openRequest(item)
+      button.onclick = async () => {
+        try {
+          openRequest(items === saved ? await api('/open', { id: item.id }) : item)
+        } catch (error) {
+          notify(error.message)
+        }
+      }
       library.append(button)
     }
   }
   if (historyMode) {
     group('Recent · origin only', runs)
   } else {
-    group('Examples', examples)
+    group('Live APIs', live)
+    group('Local examples', examples)
     group('My requests', saved)
   }
   if (!library.children.length) {
@@ -95,7 +132,6 @@ function renderLibrary() {
 $('filter').oninput = renderLibrary
 $('clear').onclick = () => {
   runs.length = 0
-  store('runs', runs)
   renderLibrary()
 }
 
@@ -136,6 +172,13 @@ function table(id, entries) {
       input.placeholder = label
       input.setAttribute('aria-label', label)
       input.autocomplete = 'off'
+      if (label === 'Value') {
+        const mask = () => {
+          input.type = /auth|cookie|token|key|secret|pass|client.?id/i.test(row.children[1].value) ? 'password' : 'text'
+        }
+        row.children[1].addEventListener('input', mask)
+        mask()
+      }
       input.value = text
       row.append(input)
     }
@@ -197,14 +240,20 @@ function openRequest(item) {
   current = item.id
   const editable = saved.some(entry => entry.id === current)
   $('duplicate').hidden = $('remove').hidden = !editable
-  $('crumb').textContent = editable ? 'My requests' : item.id?.startsWith('demo') ? 'Examples' : 'Workspace'
+  $('crumb').textContent = editable ? 'My requests' : item.id?.startsWith('live') ? 'Live APIs' :
+    item.id?.startsWith('demo') ? 'Local examples' : 'Workspace'
   $('name').value = item.name || ''
   $('method').value = item.method || 'GET'
   $('method').onchange()
+  $('token').value = ''
   $('url').value = item.url || ''
+  requestOrigin = destination()
   $('url').oninput()
   table('headers', item.headers || [])
-  $('token').value = ''
+  $('token').value = item.token || ''
+  tokenOrigin = destination()
+  $('keepToken').checked = Boolean(item.token)
+  $('clientId').value = item.clientId || ''
   $('body').value = item.body || ''
   $('format').value = item.format || 'JSON'
   $('tabs').children[item.body ? 2 : 0].click()
@@ -222,45 +271,45 @@ function draft() {
     throw Error('Enter an HTTP(S) address without embedded credentials.')
   }
   return {
+    clientId: $('clientId').value.trim(), token: $('token').value,
     name: $('name').value.trim() || url.hostname,
     method: $('method').value, url: url.href, headers: pairs('headers'),
     body: $('body').disabled ? '' : $('body').value, format: $('format').value
   }
 }
-function save(asNew) {
+async function save(asNew) {
   if (pending) {
     return
   }
   try {
     const item = draft()
-    if (item.headers.some(([key])=>/auth|cookie|token|key|secret|pass/i.test(key))) {
-      throw Error('Remove sensitive headers before saving. Use Auth for temporary bearer tokens.')
+    if (item.token && !$('keepToken').checked) {
+      delete item.token
     }
-    if (!confirm('Save the URL, enabled headers and body as plain text in this browser? Remove any secrets first. The Auth token is excluded.')) {
-      return
+    if (!asNew && saved.some(entry => entry.id === current)) {
+      item.id = current
     }
-    const i = asNew ? -1 : saved.findIndex(entry => entry.id === current)
-    item.id = i < 0 ? crypto.randomUUID() : current
-    if (i < 0) {
-      saved.unshift(item)
-    } else {
-      saved[i] = item
-    }
-    store('saved',saved)
+    const { id } = await api('/save', item)
+    await refreshLibrary()
     $('filter').value = ''
     $('libraryTabs').firstElementChild.click()
-    openRequest(item)
+    openRequest({ ...item, id })
+    notify('Saved to your encrypted library')
   } catch (error) {
     notify(error.message)
   }
 }
 $('save').onclick = () => save(false)
 $('duplicate').onclick = () => save(true)
-$('remove').onclick = () => {
+$('remove').onclick = async () => {
   if (!pending && confirm('Delete this saved request?')) {
-    saved.splice(saved.findIndex(item => item.id === current),1)
-    store('saved',saved)
-    openRequest({})
+    try {
+      await api('/delete', { id: current })
+      await refreshLibrary()
+      openRequest({})
+    } catch (error) {
+      notify(error.message)
+    }
   }
 }
 
@@ -324,7 +373,14 @@ async function send(example = false) {
     if (item.body && item.format === 'JSON') {
       JSON.parse(item.body)
     }
+    if (requestOrigin && requestOrigin !== destination() &&
+        !confirm('The destination changed. Send this request and its headers to ' + destination() + '?')) {
+      return
+    }
     const headers = new Headers(item.headers)
+    if (item.clientId) {
+      headers.set('X-Client-ID', item.clientId)
+    }
     if (item.body && !headers.has('content-type')) {
       headers.set('Content-Type',item.format==='JSON'?'application/json':'text/plain')
     }
@@ -339,17 +395,13 @@ async function send(example = false) {
     $('send').formNoValidate = true
     response = null
     display()
-    const result = await fetch('/exchange',{
-      method:'POST', signal:pending.signal,
-      headers:{'Content-Type':'application/json','X-Exchange-Client':'local'},
-      body:JSON.stringify({...item,headers:[...headers]})
-    })
-    response = await result.json()
-    if (!example && result.ok) {
+    response = await api('/exchange', {
+      method:item.method, url:item.url, body:item.body, headers:[...headers]
+    }, pending.signal)
+    if (!example) {
       const url = new URL(item.url).origin
       runs.unshift({id:crypto.randomUUID(),method:item.method,url,name:response.status+' · '+url})
       runs.splice(40)
-      store('runs',runs)
       renderLibrary()
     }
   } catch (error) {
@@ -367,7 +419,7 @@ $('request').onsubmit = event => {
 }
 $('shortcuts').onclick = () => document.querySelector('dialog').showModal()
 document.onkeydown = event => {
-  if (document.querySelector('dialog').open) {
+  if ($('workspace').hidden || document.querySelector('dialog').open) {
     return
   }
   if (event.key === 'Escape' && pending) {
@@ -385,5 +437,127 @@ document.onkeydown = event => {
     }
   }
 }
-openRequest(examples[0])
-send(true)
+let session = sessionStorage.getItem('exchangeSession')
+let firstLogin = false
+let lockTimer
+let requestOrigin
+
+function lock() {
+  sessionStorage.removeItem('exchangeSession')
+  document.body.hidden = true
+  location.reload()
+}
+
+function resetLock() {
+  clearTimeout(lockTimer)
+  lockTimer = setTimeout(lock, 30 * 60 * 1000)
+}
+
+async function api(path, data = {}, signal) {
+  const result = await fetch(path, {
+    method: 'POST', signal,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Exchange-Client': 'local',
+      'X-Session': session || ''
+    },
+    body: JSON.stringify(data)
+  })
+  const payload = await result.json()
+  if (result.status === 401 && session) {
+    lock()
+  }
+  if (!result.ok) {
+    throw Error(payload.error)
+  }
+  resetLock()
+  return payload
+}
+
+async function refreshLibrary() {
+  const items = await api('/library')
+  saved.splice(0, saved.length, ...items)
+  renderLibrary()
+}
+
+async function enterWorkspace() {
+  await refreshLibrary()
+  $('loginPanel').hidden = true
+  $('workspace').hidden = $('shortcuts').hidden = $('logout').hidden = false
+  $('import').hidden = !load('saved').length
+  openRequest(examples[0])
+  await send(true)
+}
+
+$('login').onsubmit = async event => {
+  event.preventDefault()
+  $('enter').disabled = true
+  $('loginError').textContent = ''
+  try {
+    const password = $('password').value
+    if (firstLogin && password !== $('repeat').value) {
+      throw Error('The two passwords do not match.')
+    }
+    const result = await api(firstLogin ? '/setup' : '/login', {
+      username: $('username').value.trim(), password
+    })
+    session = result.token
+    sessionStorage.setItem('exchangeSession', session)
+    $('login').reset()
+    await enterWorkspace()
+  } catch (error) {
+    $('loginError').textContent = error.message
+  } finally {
+    $('enter').disabled = false
+  }
+}
+
+$('logout').onclick = async () => {
+  pending?.abort()
+  try {
+    await api('/logout')
+  } finally {
+    lock()
+  }
+}
+
+$('import').onclick = async () => {
+  if (!confirm('Move your old browser requests into this encrypted library? The browser copies will be removed after the import succeeds.')) {
+    return
+  }
+  $('import').disabled = true
+  try {
+    await api('/import', load('saved'))
+    await refreshLibrary()
+    localStorage.removeItem('saved')
+    $('import').hidden = true
+    notify('Requests imported')
+  } catch (error) {
+    notify(error.message)
+  } finally {
+    $('import').disabled = false
+  }
+}
+
+async function initialize() {
+  if (session) {
+    await enterWorkspace()
+    return
+  }
+  const result = await fetch('/account')
+  firstLogin = !(await result.json()).initialized
+  $('loginPanel').hidden = false
+  $('instructions').textContent = 'Unlock your encrypted request library on this computer.'
+  if (firstLogin) {
+    $('welcome').textContent = 'Create your account'
+    $('instructions').textContent = 'Choose a unique password of at least 12 characters. It protects your saved requests. Forgotten passwords cannot be recovered.'
+    $('confirmGroup').hidden = false
+    $('repeat').required = true
+    $('password').autocomplete = 'new-password'
+    $('enter').textContent = 'Create account'
+  }
+}
+initialize().catch(error => {
+  $('loginPanel').hidden = false
+  $('loginError').textContent = error.message
+})

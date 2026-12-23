@@ -17,10 +17,15 @@ async function listen(t, server) {
 
 async function setup(t) {
   const origin = await listen(t, createApp())
+  const headers = { origin, 'Content-Type': 'application/json', 'X-Exchange-Client': 'local' }
+  const setup = await fetch(origin + '/setup', {
+    method: 'POST', headers, body: JSON.stringify({ username: 'test', password: crypto.randomUUID() })
+  })
+  const { token } = await setup.json()
   async function send(fields, overrides) {
     const response = await fetch(origin + '/exchange', {
       method: 'POST',
-      headers: { origin, 'Content-Type': 'application/json', 'X-Exchange-Client': 'local', ...overrides },
+      headers: { ...headers, 'X-Session': token, ...overrides },
       body: JSON.stringify({ method: 'GET', headers: [], body: '', ...fields })
     })
     return { code: response.status, data: await response.json() }

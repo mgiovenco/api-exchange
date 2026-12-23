@@ -1,3 +1,7 @@
+import { vault } from './vault.js'
+import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -5,7 +9,7 @@ import { exchange } from './exchange.js'
 
 const assets = new Map()
 for (const [name, type] of Object.entries({
-  'index.html': 'text/html', 'style.css': 'text/css', 'app.js': 'text/javascript'
+  'exchange.svg': 'image/svg+xml', 'index.html': 'text/html', 'style.css': 'text/css', 'app.js': 'text/javascript'
 })) {
   const bytes = readFileSync(new URL('./public/' + name, import.meta.url))
   assets.set(name === 'index.html' ? '/' : '/' + name, { type, bytes })
@@ -58,8 +62,9 @@ async function demo(req, res, url) {
   return json(res, 404, { error: 'Unknown sample endpoint' })
 }
 
-export function createApp() {
-  return createServer(async (req, res) => {
+export function createApp(filename = ':memory:') {
+  const library = vault(filename)
+  const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
@@ -78,16 +83,49 @@ export function createApp() {
       if (url.pathname.startsWith('/demo/')) {
         return await demo(req, res, url)
       }
-      if (req.method !== 'POST' || url.pathname !== '/exchange') {
+      const path = url.pathname
+      if (path === '/account' && req.method === 'GET') {
+        return json(res, 200, { initialized: library.initialized() })
+      }
+      if (req.method !== 'POST') {
         return json(res, 404, { error: 'Not found' })
       }
       if (req.headers.origin !== 'http://' + host || req.headers['content-type'] !== 'application/json' ||
           req.headers['x-exchange-client'] !== 'local') {
         return json(res, 403, { error: 'Only the local workspace may send requests.' })
       }
+      const token = req.headers['x-session']
+      if (path === '/logout') {
+        library.logout(token)
+        return json(res, 200, {})
+      }
+      const data = JSON.parse(await readBody(req))
+      if (path === '/login' || path === '/setup') {
+        return json(res, 200, await library.login(data, path === '/setup'))
+      }
+      const key = library.unlock(token)
+      if (path === '/library') {
+        return json(res, 200, library.list(key))
+      }
+      if (path === '/open') {
+        return json(res, 200, library.read(key, data.id))
+      }
+      if (path === '/import') {
+        library.importAll(key, data)
+        return json(res, 200, {})
+      }
+      if (path === '/save') {
+        return json(res, 200, { id: library.save(key, data) })
+      }
+      if (path === '/delete') {
+        library.remove(data.id)
+        return json(res, 200, {})
+      }
+      if (path !== '/exchange') {
+        return json(res, 404, { error: 'Not found' })
+      }
       const controller = new AbortController()
       res.on('close', () => controller.abort())
-      const data = JSON.parse(await readBody(req))
       const result = await exchange(data, controller.signal)
       json(res, 200, result)
     } catch (error) {
@@ -96,6 +134,8 @@ export function createApp() {
       json(res, status, { error: message })
     }
   })
+  server.on('close', () => library.close())
+  return server
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -103,5 +143,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw Error('PORT must be an integer from 1 to 65535')
   }
-  createApp().listen(port, '127.0.0.1', () => console.log('API Exchange · http://127.0.0.1:' + port))
+  const dir = join(homedir(), '.api-exchange')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  createApp(join(dir, 'workspace.sqlite')).listen(port, '127.0.0.1', () => console.log('API Exchange · http://127.0.0.1:' + port))
 }
