@@ -1,48 +1,53 @@
 # API Exchange
 
-A local HTTP client with a browser workspace and a Node.js request runner. Requires Node.js 22.13 or newer with node:sqlite. No packages or build step required.
+Build and send HTTP requests from your browser. Node.js contacts the API and saves your requests in a local SQLite database.
 
-## Start
+## Quick start
 
-Run `npm start` (or `node server.js`) and visit http://127.0.0.1:3010. Set PORT to change the port. Use the printed address. The server listens on IPv4 loopback only. Run `npm test` for the offline tests.
+Use **Node.js 22.13 or newer**. All dependencies are built into Node.js, so you can skip `npm install`.
 
-## First launch
+1. Run `npm start` from the project directory.
+2. Open [API Exchange](http://127.0.0.1:3010) or use the address printed in the terminal if you set `PORT`.
+3. Create your local account. Save your password (12–256 characters) in a password manager. **There is no password recovery.**
 
-Create one local account before using the app. Choose a unique passphrase (12–256 characters) and keep it in a password manager. There is no password recovery. Use the same computer and OS account each time. No cloud storage is involved.
+The server listens only on `127.0.0.1`. Keep it running while you use the app.
 
-Choose Import browser requests to move older localStorage requests from the same browser and origin into SQLite. This is optional. Clear browser site data after verifying the import if you also want to remove old history and site settings.
+## Try a request
 
-## Live requests
+- **Service status** runs locally when you sign in. Under **Params**, change `code` to `503` and click **Send** to see an error response.
+- **Echo JSON** returns what you send. Edit the **Body**, click **Send**, then compare **Pretty**, **Raw** and **Headers**.
+- **Live APIs** includes GitHub and New York Fed examples. Neither needs an API key. External requests run only when you click **Send**.
 
-Select a request under Live APIs and click Send to try GitHub or the New York Fed. No API key is needed for these examples. For another service, choose New request and enter its full HTTPS URL. The browser posts to /exchange on this machine. Node contacts the destination using fetch. Only the local status example runs automatically.
+For your own API, choose **New request**, select a method and enter the full URL. Use **Auth** for a bearer token or client ID. Click **Save** to add it to **My requests**.
 
-## Try it
+Use HTTPS for remote services and check the destination before sending. **Cancel** stops waiting for a response. It cannot undo changes the API already made.
 
-1. The workspace opens with a live request to its own Service status endpoint. Change code to 404 or 503 under Params and press Send.
-2. Select Echo JSON, edit the body, and send it. Compare Pretty, Raw and Headers.
-3. Click New request for another endpoint. Choose GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS. Auth supports a bearer token and an optional X-Client-ID header. Only enable token storage when needed. For a different client ID convention, enter it under Headers or Params instead.
-4. Save reusable requests to My requests. Use the keyboard icon for shortcuts.
+## What gets saved
 
-## Data and limits
+| Data | Where it goes |
+| --- | --- |
+| Saved requests | SQLite stores the URL, query parameters, method, enabled headers, applicable body and client ID. |
+| Credentials | The **Auth** bearer token is saved only if you opt in. An enabled `Authorization` header is always saved. |
+| History | Node keeps summaries in memory for the session. Response bodies are never saved to the library. |
 
-This is a single-user developer tool. Keep it on your own machine. The Node process can contact local and remote HTTP(S) services reachable from your computer. Only send to intended endpoints. Requests can change real data. Cancel stops waiting and cannot undo actions an API already took.
+The database lives at `~/.api-exchange/workspace.sqlite` under your home directory. Stop the server before backing it up. Node encrypts each request with AES-256-GCM using a key derived from your password with scrypt. The username, salt, record IDs and timestamps remain visible.
 
-The SQLite file is ~/.api-exchange/workspace.sqlite, outside the project. Stop the server before backing it up. The username, salt, record IDs and update times are visible. Individual request records use AES-256-GCM with a password-derived key (scrypt). The password is never stored. The database file itself is not wholly encrypted.
+The browser keeps a session token in `sessionStorage`. The encryption key stays in Node memory. Sign out when finished. Restarting Node or going 30 minutes without a workspace API call ends the session and discards unsaved edits.
 
-Save stores the URL including query, method, enabled headers, applicable body, client ID and optionally the Auth bearer token. Manually entered Authorization headers are always included if enabled. Treat the unlocked browser as sensitive. URLs and response data can be visible onscreen. Use HTTPS for remote services.
+If you used an older version, choose **Import browser requests** in the same browser at the same address and port. A successful import removes the old browser copies.
 
-Session keys stay in Node memory. The browser keeps a random session token in sessionStorage. Sign out when finished. Sessions expire after 30 minutes without a workspace API call or on server restart. Unsaved changes are lost when locked. History summaries stay in memory in Node for this session only. No saved response bodies.
+## How a request works
 
-Redirects are displayed directly. The timeout is 15 seconds. The request envelope is limited to 1 MiB and response previews to 1 MiB of decoded bytes. Responses are shown as UTF-8 text. Pretty uses JavaScript JSON parsing, so inspect Raw for precise large numbers. No binary uploads or cookie jar.
+1. [public/ui.js](public/ui.js) reads the form and posts it to `/send`.
+2. [server.js](server.js) routes the request and calls [security.js](security.js) to check the session.
+3. [api.js](api.js) prepares the headers and body, calls the destination with Node’s `fetch()` and formats the response.
+4. The browser displays the result using the [HTML views](views/) and [stylesheet](public/style.css).
 
-## Reading the code
+Run `npm test` to run the [offline tests](test/) for requests, sign-in and encrypted storage.
 
-- server.js starts Node's HTTP server, serves three public files and provides the local demo endpoints.
-- views/ contains the login page and workspace HTML. Node sends the workspace after sign-in.
-- api.js builds the workspace, prepares requests, sends them with Node's built-in fetch and formats responses.
-- public/ui.js handles forms, tabs, keyboard shortcuts, clipboard and browser sessions. Browser code and data returned to the editor are visible in developer tools.
-- public/style.css defines the themes and layout.
-- security.js manages the account, sessions and encrypted SQLite records.
-- test/api.test.js covers the workspace and HTTP requests. test/security.test.js covers sign-in and encrypted storage.
+## Limits
 
-The Node server is required. GitHub Pages alone cannot run the request handler.
+- Requests time out after 15 seconds. Redirects are shown directly.
+- The full request sent to Node and the decoded response preview each have a 1 MiB limit.
+- Responses display as UTF-8 text. Use **Raw** to check large numbers that **Pretty** may round.
+- Binary uploads and cookie storage for destination APIs are unsupported.
