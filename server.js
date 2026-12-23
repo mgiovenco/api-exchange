@@ -1,3 +1,4 @@
+import { loginPage, workspaceView, prepare, present } from './workspace.js'
 import { vault } from './vault.js'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -9,10 +10,10 @@ import { exchange } from './exchange.js'
 
 const assets = new Map()
 for (const [name, type] of Object.entries({
-  'exchange.svg': 'image/svg+xml', 'index.html': 'text/html', 'style.css': 'text/css', 'app.js': 'text/javascript'
+  'exchange.svg': 'image/svg+xml', 'style.css': 'text/css', 'ui.js': 'text/javascript'
 })) {
   const bytes = readFileSync(new URL('./public/' + name, import.meta.url))
-  assets.set(name === 'index.html' ? '/' : '/' + name, { type, bytes })
+  assets.set('/' + name, { type, bytes })
 }
 
 function json(res, status, value) {
@@ -84,6 +85,10 @@ export function createApp(filename = ':memory:') {
         return await demo(req, res, url)
       }
       const path = url.pathname
+      if (path === '/' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        return res.end(loginPage(library.initialized()))
+      }
       if (path === '/account' && req.method === 'GET') {
         return json(res, 200, { initialized: library.initialized() })
       }
@@ -101,9 +106,15 @@ export function createApp(filename = ':memory:') {
       }
       const data = JSON.parse(await readBody(req))
       if (path === '/login' || path === '/setup') {
+        if (path === '/setup' && 'repeat' in data && data.password !== data.repeat) {
+          throw Error('The two passwords do not match.')
+        }
         return json(res, 200, await library.login(data, path === '/setup'))
       }
       const key = library.unlock(token)
+      if (['/workspace', '/select', '/store', '/discard', '/refresh', '/clear'].includes(path)) {
+        return json(res, 200, workspaceView(library, key, 'http://' + host, path, data))
+      }
       if (path === '/library') {
         return json(res, 200, library.list(key))
       }
@@ -121,13 +132,14 @@ export function createApp(filename = ':memory:') {
         library.remove(data.id)
         return json(res, 200, {})
       }
-      if (path !== '/exchange') {
+      if (path !== '/exchange' && path !== '/send') {
         return json(res, 404, { error: 'Not found' })
       }
       const controller = new AbortController()
       res.on('close', () => controller.abort())
-      const result = await exchange(data, controller.signal)
-      json(res, 200, result)
+      const request = path === '/send' ? prepare(data) : data
+      const result = await exchange(request, controller.signal)
+      json(res, 200, path === '/send' ? present(key, request, result, data.example) : result)
     } catch (error) {
       const status = error instanceof RangeError ? 413 : error.status || 400
       const message = error instanceof SyntaxError ? 'Invalid JSON' : error.message

@@ -31,15 +31,17 @@ The SQLite file is ~/.api-exchange/workspace.sqlite, outside the project. Stop t
 
 Save stores the URL including query, method, enabled headers, applicable body, client ID and optionally the Auth bearer token. Manually entered Authorization headers are always included if enabled. Treat the unlocked browser as sensitive. URLs and response data can be visible onscreen. Use HTTPS for remote services.
 
-Session keys stay in Node memory. The browser keeps a random session token in sessionStorage. Sign out when finished. Sessions expire after 30 minutes without a workspace API call or on server restart. Unsaved changes are lost when locked. History summaries stay in memory for this page only. No saved response bodies.
+Session keys stay in Node memory. The browser keeps a random session token in sessionStorage. Sign out when finished. Sessions expire after 30 minutes without a workspace API call or on server restart. Unsaved changes are lost when locked. History summaries stay in memory in Node for this session only. No saved response bodies.
 
 Redirects are displayed directly. The timeout is 15 seconds. The request envelope is limited to 1 MiB and response previews to 1 MiB of decoded bytes. Responses are shown as UTF-8 text. Pretty uses JavaScript JSON parsing, so inspect Raw for precise large numbers. No binary uploads or cookie jar.
 
 ## Reading the code
 
 - server.js starts Node's HTTP server, serves three public files and provides the local demo endpoints.
-- public/index.html and public/style.css define the interface.
-- public/app.js builds requests and displays responses. It posts the draft to /exchange on the same origin.
+- views/ contains the login page and workspace HTML. Node sends the workspace after sign-in.
+- workspace.js builds the library, validates drafts, prepares headers and formats responses.
+- public/ui.js handles forms, tabs, keyboard shortcuts, clipboard and browser sessions. Browser code and data returned to the editor are visible in developer tools.
+- public/style.css defines the themes and layout.
 - vault.js manages the account, sessions and encrypted SQLite records.
 - exchange.js validates the request and uses Node's built-in fetch to call the API.
 - test/exchange.test.js runs isolated local servers with Node's built-in test runner.

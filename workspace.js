@@ -1,0 +1,168 @@
+import { readFileSync } from 'node:fs'
+
+const template = name => readFileSync(new URL('./views/' + name + '.html', import.meta.url), 'utf8')
+const login = template('login')
+const workspace = template('workspace')
+const histories = new WeakMap()
+
+export function loginPage(initialized) {
+  if (initialized) {
+    return login
+  }
+  return login.replace('action="/login"', 'action="/setup"')
+    .replace('>Sign in</h1>', '>Create your account</h1>')
+    .replace('>Sign in</button>', '>Create account</button>')
+    .replace('current-password', 'new-password')
+    .replace('id="confirmGroup" hidden', 'id="confirmGroup"')
+    .replace('id="repeat"', 'id="repeat" required')
+    .replace('Unlock your encrypted request library on this computer.',
+      'Choose a unique password of at least 12 characters. Forgotten passwords cannot be recovered.')
+}
+
+function escape(value) {
+  return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+}
+
+export function workspaceView(library, key, origin, action, data) {
+  const groups = examplesFor(origin)
+  const runs = histories.get(key) || []
+  histories.set(key, runs)
+  let id = data.id
+  if (action === '/store') {
+    const item = draft(data)
+    if (!data.keepToken) {
+      delete item.token
+    }
+    id = library.save(key, { ...item, id: data.id || undefined })
+  } else if (action === '/discard') {
+    library.remove(id)
+    id = null
+  } else if (action === '/workspace') {
+    id = 'demo0'
+  } else if (action === '/clear') {
+    runs.length = 0
+  }
+  const saved = library.list(key)
+  groups.push(['My requests', saved], ['Recent · origin only', runs])
+  const result = {}
+  if (action === '/workspace') {
+    result.html = workspace.replace('{{methods}}', methods.map(m => '<option>' + m + '</option>').join(''))
+  }
+  if (action !== '/refresh' && action !== '/clear') {
+    let item = {}
+    for (const [group, items] of groups) {
+      const entry = items.find(row => row.id === id)
+      if (entry) {
+        const editable = items === saved
+        item = { ...(editable ? library.read(key, id) : entry), group, editable }
+        break
+      }
+    }
+    result.item = item
+  }
+  result.entries = groups.map(([title, items]) => {
+    if (!items.length) {
+      return ''
+    }
+    const buttons = items.map(row =>
+      `<button class="entry" data-id="${escape(row.id)}" title="${escape(row.url)}"><b class="${escape(row.method)}">${escape(row.method)}</b><span>${escape(row.name)}</span></button>`
+    ).join('')
+    return `<h3 data-history="${items === runs}">${title}</h3>${buttons}`
+  }).join('')
+  return result
+}
+
+export function draft(data) {
+  const url = new URL(data.url)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw Error('Enter an HTTP(S) address without embedded credentials.')
+  }
+  if (!methods.includes(data.method)) {
+    throw Error('Unknown method')
+  }
+  if (data.token && data.tokenOrigin !== url.origin) {
+    throw Error('Re-enter your bearer token for this destination.')
+  }
+  return {
+    name: data.name.trim() || url.hostname, method: data.method, url: url.href,
+    body: ['GET', 'HEAD'].includes(data.method) ? '' : data.body,
+    headers: data.headers, clientId: data.clientId.trim(), token: data.token, format: data.format
+  }
+}
+
+export function prepare(data) {
+  const item = draft(data)
+  const headers = new Headers(item.headers)
+  if (item.clientId) {
+    headers.set('X-Client-ID', item.clientId)
+  }
+  if (item.token) {
+    headers.set('Authorization', 'Bearer ' + item.token)
+  }
+  if (item.body && item.format === 'JSON') {
+    JSON.parse(item.body)
+  }
+  if (item.body && !headers.has('content-type')) {
+    headers.set('Content-Type', item.format === 'JSON' ? 'application/json' : 'text/plain')
+  }
+  return { url: item.url, method: item.method, body: item.body, headers: [...headers] }
+}
+
+export function present(key, request, result, example) {
+  const runs = histories.get(key)
+  if (runs && !example) {
+    const url = new URL(request.url).origin
+    runs.unshift({ id: crypto.randomUUID(), method: request.method, url, name: result.status + ' · ' + url })
+    runs.splice(40)
+  }
+  const { body, truncated } = result
+  let pretty = body
+  if (body && !truncated && body.length < 80000) {
+    try {
+      const value = JSON.parse(body)
+      // Bound indentation cost for deeply nested JSON.
+      let depth = 0
+      for (const token of body.matchAll(/"(?:\\.|[^"\\])*"|[\[\]{}]/g)) {
+        if (token[0].length === 1) {
+          depth += '[{'.includes(token[0]) ? 1 : -1
+          if (depth > 64) {
+            return { ...result, pretty }
+          }
+        }
+      }
+      pretty = JSON.stringify(value, null, 2)
+      if (pretty.length < 80000) {
+        result.lines = pretty.split('\n').map(line => line.split(/("(?:\\.|[^"\\])*":?|true|false|null|-?[\d.eE+]+)/g)
+          .map((text, i) => i % 2 ? [text, text.endsWith(':') ? 'key' : text.startsWith('"') ? 'string' : 'literal'] : text))
+      }
+    } catch {
+      // Plain text and malformed JSON stay readable.
+    }
+  }
+  return { ...result, pretty }
+}
+
+const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+function examplesFor(origin) {
+  const examples = [
+    ['GET', 'Service status', 'status?region=us-east&code=200'],
+    ['GET', 'List users', 'users'],
+    ['POST', 'Echo JSON', 'echo'],
+    ['GET', 'Unavailable service', 'status?code=503']
+  ].map(([method, name, path], i) => ({
+    method, name, id: 'demo' + i, url: origin + '/demo/' + path,
+    headers: [['Accept', 'application/json']], format: 'JSON',
+    body: method === 'POST' ? '{\n  "message": "Hello from API Exchange"\n}' : ''
+  }))
+
+  // Public examples are sent only when the user clicks Send.
+  const live = [
+    ['GitHub · Node.js', 'https://api.github.com/repos/nodejs/node'],
+    ['NY Fed · Fed funds rate', 'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/1.json']
+  ].map(([name, url], i) => ({
+    id: 'live' + i, method: 'GET', name, url,
+    headers: [['Accept', 'application/json']], format: 'JSON', body: ''
+  }))
+  return [['Live APIs', live], ['Local examples', examples]]
+}

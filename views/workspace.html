@@ -1,0 +1,73 @@
+<div id="workspace" class="layout">
+<aside>
+  <div class="strip" id="libraryTabs"><button class="active">Collections</button><button>History</button></div>
+  <button id="new"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New request</button>
+  <div class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" id="filter" aria-label="Filter requests" placeholder="Search requests…"></div>
+  <nav id="library" aria-label="Requests"></nav>
+  <button id="clear" hidden>Clear history</button>
+  <button id="import" hidden>Import browser requests</button>
+  <small class="foot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>Encrypted SQLite library</small>
+</aside>
+<main>
+  <div class="heading">
+    <div><small id="crumb">Examples</small><span> / </span><input id="name" aria-label="Request name" maxlength="70" placeholder="Untitled request"></div>
+    <button id="save"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l4 4v14H4ZM8 3v6h8V3M8 21v-7h8v7"/></svg>Save</button><button id="duplicate" hidden>Save as new</button><button id="remove" hidden>Delete</button>
+  </div>
+  <form id="request" method="post">
+    <select id="method" aria-label="HTTP method">{{methods}}</select>
+    <input id="url" required type="url" aria-label="Request URL" placeholder="https://api.example.com/users" autocomplete="off">
+    <button id="send">Send <span>↗</span></button>
+  </form>
+  <div class="strip" id="tabs">
+    <button class="active">Params <b id="pc"></b></button><button>Headers <b id="hc"></b></button><button>Body</button><button>Auth</button>
+  </div>
+  <div id="panes">
+    <div id="params"></div>
+    <div id="headers" hidden></div>
+    <div hidden>
+      <div class="line"><select id="format" aria-label="Request body format"><option>JSON</option><option>Text</option></select><small id="bodyInfo"></small></div>
+      <textarea id="body" spellcheck="false" aria-label="Request body" placeholder="Request body"></textarea>
+    </div>
+    <div hidden>
+      <label for="token">Bearer token</label>
+      <input type="password" id="token" autocomplete="off" placeholder="Paste a token for this request">
+      <small>Sent as Authorization. Cleared if the destination changes.</small>
+      <label class="remember"><input id="keepToken" type="checkbox"> Include bearer token when saving</label>
+      <label for="clientId">Client ID</label>
+      <input id="clientId" type="password" autocomplete="off" placeholder="Optional X-Client-ID header">
+      <small>Saved with the request. Leave blank and use Headers or Params if your API uses a different field.</small>
+    </div>
+  </div>
+  <section>
+    <div class="line result"><h2>Response</h2><div id="metrics" role="status"></div></div>
+    <div class="viewer">
+    <div class="line">
+      <div class="strip" id="views"><button class="active">Pretty</button><button>Raw</button><button>Headers <b id="rc"></b></button></div>
+      <button id="copy" aria-label="Copy response" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h12v12H9zM5 15H3V3h12v2"/></svg><span>Copy</span></button>
+    </div>
+    <pre id="output" tabindex="0" aria-label="Response content"></pre>
+    </div>
+  </section>
+</main>
+</div>
+<dialog><h2>Keyboard shortcuts</h2>
+<p>Ctrl / ⌘ + Enter &nbsp; Send request</p>
+<p>Ctrl / ⌘ + S &nbsp; Save request</p>
+<p>Ctrl / ⌘ + K &nbsp; Search requests</p>
+<p>Escape &nbsp; Cancel pending request</p>
+<form method="dialog"><button>Close</button></form></dialog>
+
+<template id="gridTemplate">
+  <div class="table">
+    <div class="row"><div></div><span>Key</span><span>Value</span></div>
+  </div>
+  <button class="add"></button>
+</template>
+<template id="pairTemplate">
+  <div class="row pair">
+    <input type="checkbox" checked aria-label="Include row">
+    <input placeholder="Key" aria-label="Key" autocomplete="off">
+    <input placeholder="Value" aria-label="Value" autocomplete="off">
+    <button aria-label="Remove row">×</button>
+  </div>
+</template>
