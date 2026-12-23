@@ -1,16 +1,15 @@
-import { loginPage, workspaceView, prepare, present } from './workspace.js'
-import { vault } from './vault.js'
+import { loginPage, workspaceView, prepare, sendRequest, present } from './api.js'
+import { createSecurity } from './security.js'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { exchange } from './exchange.js'
 
 const assets = new Map()
 for (const [name, type] of Object.entries({
-  'exchange.svg': 'image/svg+xml', 'style.css': 'text/css', 'ui.js': 'text/javascript'
+  'favicon.svg': 'image/svg+xml', 'style.css': 'text/css', 'ui.js': 'text/javascript'
 })) {
   const bytes = readFileSync(new URL('./public/' + name, import.meta.url))
   assets.set('/' + name, { type, bytes })
@@ -64,7 +63,7 @@ async function demo(req, res, url) {
 }
 
 export function createApp(filename = ':memory:') {
-  const library = vault(filename)
+  const library = createSecurity(filename)
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -138,7 +137,7 @@ export function createApp(filename = ':memory:') {
       const controller = new AbortController()
       res.on('close', () => controller.abort())
       const request = path === '/send' ? prepare(data) : data
-      const result = await exchange(request, controller.signal)
+      const result = await sendRequest(request, controller.signal)
       json(res, 200, path === '/send' ? present(key, request, result, data.example) : result)
     } catch (error) {
       const status = error instanceof RangeError ? 413 : error.status || 400

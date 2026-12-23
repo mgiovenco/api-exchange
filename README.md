@@ -39,11 +39,10 @@ Redirects are displayed directly. The timeout is 15 seconds. The request envelop
 
 - server.js starts Node's HTTP server, serves three public files and provides the local demo endpoints.
 - views/ contains the login page and workspace HTML. Node sends the workspace after sign-in.
-- workspace.js builds the library, validates drafts, prepares headers and formats responses.
+- api.js builds the workspace, prepares requests, sends them with Node's built-in fetch and formats responses.
 - public/ui.js handles forms, tabs, keyboard shortcuts, clipboard and browser sessions. Browser code and data returned to the editor are visible in developer tools.
 - public/style.css defines the themes and layout.
-- vault.js manages the account, sessions and encrypted SQLite records.
-- exchange.js validates the request and uses Node's built-in fetch to call the API.
-- test/exchange.test.js runs isolated local servers with Node's built-in test runner.
+- security.js manages the account, sessions and encrypted SQLite records.
+- test/api.test.js covers the workspace and HTTP requests. test/security.test.js covers sign-in and encrypted storage.
 
 The Node server is required. GitHub Pages alone cannot run the request handler.

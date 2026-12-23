@@ -26,7 +26,7 @@ function open(key, id, bytes) {
   return JSON.parse(text.toString())
 }
 
-export function vault(filename) {
+export function createSecurity(filename) {
   const db = new DatabaseSync(filename)
   db.exec(`
     CREATE TABLE IF NOT EXISTS owner (
