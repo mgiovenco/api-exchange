@@ -16,8 +16,7 @@ async function listen(t, server) {
 }
 
 async function setup(t) {
-  const localOrigins = new Set()
-  const origin = await listen(t, createApp(':memory:', { localOrigins }))
+  const origin = await listen(t, createApp())
   const headers = { origin, 'Content-Type': 'application/json', 'X-Exchange-Client': 'local' }
   const setup = await fetch(origin + '/setup', {
     method: 'POST', headers, body: JSON.stringify({ username: 'test', password: crypto.randomUUID() })
@@ -32,7 +31,7 @@ async function setup(t) {
     })
     return { code: response.status, data: await response.json() }
   }
-  return { origin, send, localOrigins }
+  return { origin, send }
 }
 
 test('only workspace assets are served', async t => {
@@ -53,15 +52,23 @@ test('only supported methods, URLs and transport headers are accepted', async t 
     { method: 'UNKNOWN' }, { url: 'file:///example' }, { body: 'GET body' },
     { url: 'https://user:pass@example.org' }, { headers: [['Host', 'other']] }
   ]) {
-    assert.equal((await send({url: origin + '/demo/status',...invalid})).code, 400)
+    assert.equal((await send({url: origin,...invalid})).code, 400)
   }
 })
 
 test('echo preserves duplicate parameters, body and HTTP method', async t => {
-  const { origin, send } = await setup(t)
+  const { send } = await setup(t)
+  const origin = await listen(t, createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) {
+      body += chunk
+    }
+    const query = [...new URL(req.url, origin).searchParams]
+    res.end(JSON.stringify({ method: req.method, query, body: JSON.parse(body) }))
+  }))
   for (const method of ['POST','PUT','PATCH','DELETE','OPTIONS']) {
     const { data } = await send({
-      method, url: origin+'/demo/echo?a=1&a=2',
+      method, url: origin+'/echo?a=1&a=2',
       headers: [['Content-Type','application/json']], body: '{"ok":true}'
     })
     assert.deepEqual(JSON.parse(data.body), {method, query:[['a','1'],['a','2']], body:{ok:true}})
@@ -69,8 +76,11 @@ test('echo preserves duplicate parameters, body and HTTP method', async t => {
 })
 
 test('upstream errors and HEAD are valid responses', async t => {
-  const { origin, send } = await setup(t)
-  const url = origin+'/demo/status?code=503'
+  const { send } = await setup(t)
+  const url = await listen(t, createServer((req, res) => {
+    res.writeHead(503)
+    res.end('Unavailable')
+  }))
   const { code, data } = await send({url})
   assert.equal(code, 200)
   assert.equal(data.status, 503)
@@ -78,21 +88,19 @@ test('upstream errors and HEAD are valid responses', async t => {
 })
 
 test('forwards explicit headers and returns redirects without following them', async t => {
-  const { send, localOrigins } = await setup(t)
+  const { send } = await setup(t)
   const url = await listen(t, createServer((req,res)=>{
     res.writeHead(302, {Location: '/elsewhere'})
     res.end(req.headers['x-example'])
   }))
-  localOrigins.add(url)
   const {data} = await send({url,headers:[['X-Example','demo']]})
   assert.equal(data.status,302)
   assert.equal(data.body,'demo')
 })
 
 test('limits both directions', async t => {
-  const { send, localOrigins } = await setup(t)
+  const { send } = await setup(t)
   const url = await listen(t, createServer((req,res)=>res.end('a'.repeat(maxBytes+100))))
-  localOrigins.add(url)
   const {data} = await send({url})
   assert.equal(data.truncated,true)
   assert.equal(data.body.length,maxBytes)
@@ -132,22 +140,27 @@ test('saved token is opt-in and library labels are escaped', () => {
     },
     read: () => saved
   }
-  const result = workspaceView(library, {}, origin, '/store', { ...draft, name: '<sample>' })
+  const result = workspaceView(library, {}, '/store', { ...draft, name: '<sample>' })
   assert.equal(result.item.token, undefined)
   assert.match(result.entries, /&lt;sample&gt;/)
-  assert.equal(workspaceView(library, {}, origin, '/store', { ...draft, keepToken: true }).item.token, 'fixture')
+  assert.equal(workspaceView(library, {}, '/store', { ...draft, keepToken: true }).item.token, 'fixture')
 })
 
 test('pretty view preserves the original response', () => {
-  const result = present({}, draft, { body: '{"value":1}' }, true)
+  const result = present({}, draft, { body: '{"value":1}' })
   assert.equal(result.body, '{"value":1}')
   assert.equal(result.lines.length, 3)
 })
 
 test('a session requires both the cookie and matching CSRF proof', async t => {
   const { send, origin } = await setup(t)
-  const request = { url: origin + '/demo/status' }
+  const request = { url: origin }
   assert.equal((await send(request, { cookie: '' })).code, 401)
   assert.equal((await send(request, { 'X-CSRF': '' })).code, 401)
-  assert.equal((await send({ url: 'https://unknown.invalid/' })).code, 403)
+})
+
+test('workspace starts blank without any built-in requests', () => {
+  const result = workspaceView({ list: () => [] }, {}, '/workspace', {})
+  assert.deepEqual(result.item, {})
+  assert.equal(result.entries, '')
 })

@@ -16,10 +16,13 @@ const sample = { method: 'GET', url: prod.base + '/report', headers: [], format:
   body: '', name: 'Report', collection: 'Finance', comment: randomUUID() }
 
 test('roles, production access, revocation, and owner-only audit', async t => {
-  const app = createSecurity(':memory:')
+  const targets = new Map([[prod.base, { environment: 'Production', ip: '10.1.2.3' }]])
+  const app = createSecurity(':memory:', { hosted: true, targets })
   t.after(() => app.close())
   const key = app.unlock((await app.login(owner, true)).token)
+  assert.throws(() => app.team.resolve(key, { ...sample, environment: 'Production' }), { status: 403 })
   app.team.action(key, '/environment', { ...prod, previous: '' })
+  assert.throws(() => app.team.resolve(key, { ...sample, environment: 'QA' }), { status: 403 })
   const { code } = app.team.action(key, '/invite', {})
   const { token, csrf } = await app.login({ ...viewer, invite: code }, false)
   const reader = app.authenticate(token, csrf, true)
@@ -96,5 +99,21 @@ test('a verified backup restores shared history and private records with the ori
   } finally {
     restored?.close()
     app.close()
+  }
+})
+
+test('public website drafts need no environment in either mode', async t => {
+  const local = createSecurity(':memory:')
+  const hosted = createSecurity(':memory:', { hosted: true, targets: new Map() })
+  t.after(() => {
+    local.close()
+    hosted.close()
+  })
+  const localKey = local.unlock((await local.login(owner, true)).token)
+  const hostedKey = hosted.unlock((await hosted.login(owner, true)).token)
+  for (const url of ['http://www.cnn.com/', 'https://www.cnn.com/news']) {
+    const data = { url, headers: [] }
+    assert.equal(local.team.resolve(localKey, data).url, url)
+    assert.equal(hosted.team.resolve(hostedKey, data).url, url)
   }
 })

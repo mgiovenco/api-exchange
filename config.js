@@ -19,7 +19,7 @@ export function hostedConfig(env) {
     if (typeof ip !== 'string' || !['Development','QA','UAT','Production'].includes(environment) ||
         url.origin !== name || url.protocol !== 'https:' || url.origin === origin.origin ||
         targets.has(name) || !/^[a-z0-9.-]+$/.test(url.hostname) || isIPv4(url.hostname) ||
-        !isIPv4(ip) || /^(0|127|169\.254)\./.test(ip) || Number(ip.split('.')[0]) >= 224) {
+        !isIPv4(ip) || ip === '168.63.129.16' || /^(0|127|169\.254)\./.test(ip) || Number(ip.split('.')[0]) >= 224) {
       throw Error('Invalid API target. Use a unique HTTPS DNS origin and approved IPv4 address.')
     }
     targets.set(name, { environment, ip })

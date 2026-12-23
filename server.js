@@ -34,35 +34,6 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString()
 }
 
-// A local sample API lets you exercise the client without an internet connection.
-async function demo(req, res, url) {
-  const path = url.pathname.slice(6)
-  res.setHeader('X-Source', 'API Exchange demo')
-  if (path === 'status') {
-    const code = Number(url.searchParams.get('code'))
-    const status = [200, 404, 503].includes(code) ? code : 200
-    return json(res, status, {
-      service: 'exchange-api',
-      status: status === 200 ? 'operational' : 'unavailable',
-      region: url.searchParams.get('region') || 'local',
-      version: '1.0.0',
-      checks: { database: 'connected', cache: 'ready' },
-      timestamp: new Date().toISOString()
-    })
-  }
-  if (path === 'users') {
-    return json(res, 200, [{ id: 1, name: 'Alex', role: 'editor' }, { id: 2, name: 'Sam', role: 'reader' }])
-  }
-  if (path === 'echo') {
-    let body = await readBody(req)
-    if (body && req.headers['content-type']?.includes('application/json')) {
-      body = JSON.parse(body)
-    }
-    return json(res, 200, { method: req.method, query: [...url.searchParams], body })
-  }
-  return json(res, 404, { error: 'Unknown sample endpoint' })
-}
-
 export function createApp(filename = ':memory:', options = {}) {
   const library = createSecurity(filename, options)
   if (options.hosted && !library.initialized()) {
@@ -79,26 +50,19 @@ export function createApp(filename = ':memory:', options = {}) {
     const local = 'http://127.0.0.1:' + req.socket.localPort
     const origin = options.origin || local
     const host = new URL(origin).host
-    const internalDemo = req.headers.host === new URL(local).host && req.url.startsWith('/demo/')
     if (options.hosted) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000')
     }
     // A webpage on another origin must never use this local client as its proxy.
-    if ((req.headers.host !== host && !internalDemo) || !req.url.startsWith('/') || req.url.startsWith('//')) {
+    if (req.headers.host !== host || !req.url.startsWith('/') || req.url.startsWith('//')) {
       return json(res, 403, { error: 'Unexpected host' })
     }
     try {
       const url = new URL(req.url, origin)
-      if (internalDemo && !url.pathname.startsWith('/demo/')) {
-        return json(res, 403, { error: 'Unexpected path' })
-      }
       const asset = assets.get(url.pathname)
       if (asset && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' })
         return res.end(asset.bytes)
-      }
-      if (url.pathname.startsWith('/demo/')) {
-        return await demo(req, res, url)
       }
       const path = url.pathname
       if (path === '/' && req.method === 'GET') {
@@ -145,13 +109,13 @@ export function createApp(filename = ':memory:', options = {}) {
         if (revision === data.revision) {
           return json(res, 200, { revision })
         }
-        return json(res, 200, workspaceView(library, key, origin, '/refresh', {}))
+        return json(res, 200, workspaceView(library, key, '/refresh', {}))
       }
       if (['/publish','/redact','/versions','/activity','/invite','/credentials','/environment'].includes(path)) {
         return json(res, 200, library.team.action(key, path, data))
       }
       if (['/workspace', '/select', '/store', '/discard', '/refresh', '/clear'].includes(path)) {
-        return json(res, 200, workspaceView(library, key, origin, path, data))
+        return json(res, 200, workspaceView(library, key, path, data))
       }
       if (path === '/library') {
         return json(res, 200, library.list(key))
@@ -177,7 +141,7 @@ export function createApp(filename = ':memory:', options = {}) {
       res.on('close', () => controller.abort())
       let resolved
       try {
-        resolved = library.team.resolve(key, data, origin)
+        resolved = library.team.resolve(key, data)
       } catch (error) {
         if (error.status === 403) {
           library.denied(key)
@@ -185,12 +149,6 @@ export function createApp(filename = ':memory:', options = {}) {
         throw error
       }
       const request = path === '/send' ? prepare(resolved) : resolved
-      const target = new URL(request.url)
-      const demoRequest = target.origin === origin && target.pathname.startsWith('/demo/')
-      const pin = options.targets?.get(target.origin)
-      if (options.hosted && !demoRequest && !pin) {
-        return json(res, 403, { error: 'Unapproved destination' })
-      }
       const count = active.get(key) || 0
       if (count >= 4 || total >= 32) {
         return json(res, 429, { error: 'Too many active requests.' })
@@ -200,15 +158,19 @@ export function createApp(filename = ':memory:', options = {}) {
       total++
       let result
       try {
-        const outgoing = demoRequest ? { ...request, url: local + target.pathname + target.search } : request
-        result = await sendRequest(outgoing, controller.signal, pin)
+        result = await sendRequest(request, controller.signal, options.hosted ? options : undefined)
+      } catch (error) {
+        if (error.status === 403) {
+          library.denied(key)
+        }
+        throw error
       } finally {
         total--
         active.set(key, active.get(key) - 1)
         library.team.record(key, data, request, result?.status || (controller.signal.aborted ? 'Canceled' : 'Failed'),
           performance.now() - started)
       }
-      json(res, 200, path === '/send' ? present(key, request, result, data.example) : result)
+      json(res, 200, path === '/send' ? present(key, request, result) : result)
     } catch (error) {
       const status = error instanceof RangeError ? 413 : error.status || 400
       const message = error instanceof SyntaxError ? 'Invalid JSON' : error.message

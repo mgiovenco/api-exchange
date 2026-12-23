@@ -1,3 +1,6 @@
+import { destination } from './destination.js'
+import { request as httpRequest } from 'node:http'
+import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { readFileSync } from 'node:fs'
 
@@ -30,8 +33,8 @@ function escape(value) {
     .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
 
-export function workspaceView(library, key, origin, action, data) {
-  const groups = examplesFor(origin)
+export function workspaceView(library, key, action, data) {
+  const groups = []
   const runs = histories.get(key) || []
   histories.set(key, runs)
   let id = data.id
@@ -44,14 +47,12 @@ export function workspaceView(library, key, origin, action, data) {
   } else if (action === '/discard') {
     library.remove(key, id)
     id = null
-  } else if (action === '/workspace') {
-    id = 'demo0'
   } else if (action === '/clear') {
     runs.length = 0
   }
   const saved = library.list(key)
-  for (const [name, entries] of library.team?.groups().reverse() || []) {
-    groups.unshift(['Team · ' + name, entries])
+  for (const [name, entries] of library.team?.groups() || []) {
+    groups.push(['Team · ' + name, entries])
   }
   groups.push(['My requests', saved], ['Recent · origin only', runs])
   const result = { team: library.team?.settings(key), revision: library.team?.revision() }
@@ -118,14 +119,16 @@ export function prepare(data) {
   return { url: item.url, method: item.method, body: item.body, headers: [...headers] }
 }
 
-// Connect only to the configured address. TLS still verifies the original hostname.
+// Connect only to the validated address. TLS still verifies the original hostname.
 function pinnedRequest(url, options, pin) {
   return new Promise((resolve, reject) => {
     options.headers.set('accept-encoding', 'identity')
-    const req = httpsRequest(url, {
-      method: options.method, signal: options.signal, agent: false, family: 4,
+    const request = url.protocol === 'https:' ? httpsRequest : httpRequest
+    const family = isIP(pin.ip)
+    const req = request(url, {
+      method: options.method, signal: options.signal, agent: false, family,
       headers: Object.fromEntries(options.headers),
-      lookup: (_host, _options, done) => done(null, pin.ip, 4)
+      lookup: (_host, _options, done) => done(null, pin.ip, family)
     }, stream => resolve({
       status: stream.statusCode, statusText: stream.statusMessage,
       headers: Object.entries(stream.headers), body: stream
@@ -135,7 +138,7 @@ function pinnedRequest(url, options, pin) {
   })
 }
 
-export async function sendRequest(input, signal, pin) {
+export async function sendRequest(input, signal, hosted) {
   if (!input || !methods.includes(input.method) || typeof input.url !== 'string' || !Array.isArray(input.headers)) {
     throw Error('Invalid request')
   }
@@ -162,6 +165,8 @@ export async function sendRequest(input, signal, pin) {
       method, headers, body: body || undefined, redirect: 'manual',
       signal: AbortSignal.any([signal, timeout])
     }
+    const pin = hosted ? await destination(url, hosted, undefined, options.signal) : null
+    options.signal.throwIfAborted()
     const response = pin ? await pinnedRequest(url, options, pin) : await fetch(url, options)
     const chunks = []
     let size = 0
@@ -183,14 +188,17 @@ export async function sendRequest(input, signal, pin) {
       size, truncated, ms: Math.round(performance.now() - started)
     }
   } catch (error) {
+    if (error.status === 403) {
+      throw error
+    }
     const message = timeout.aborted ? 'Timed out after 15 seconds' : error.cause?.message || error.message
     throw Object.assign(Error(message), { status: timeout.aborted ? 504 : 502 })
   }
 }
 
-export function present(key, request, result, example) {
+export function present(key, request, result) {
   const runs = histories.get(key)
-  if (runs && !example) {
+  if (runs) {
     const url = new URL(request.url).origin
     runs.unshift({ id: crypto.randomUUID(), method: request.method, url, name: result.status + ' · ' + url })
     runs.splice(40)
@@ -220,27 +228,4 @@ export function present(key, request, result, example) {
     }
   }
   return { ...result, pretty }
-}
-
-function examplesFor(origin) {
-  const examples = [
-    ['GET', 'Service status', 'status?region=us-east&code=200'],
-    ['GET', 'List users', 'users'],
-    ['POST', 'Echo JSON', 'echo'],
-    ['GET', 'Unavailable service', 'status?code=503']
-  ].map(([method, name, path], i) => ({
-    method, name, id: 'demo' + i, url: origin + '/demo/' + path,
-    headers: [['Accept', 'application/json']], format: 'JSON',
-    body: method === 'POST' ? '{\n  "message": "Hello from API Exchange"\n}' : ''
-  }))
-
-  // Public examples are sent only when the user clicks Send.
-  const live = [
-    ['GitHub · Node.js', 'https://api.github.com/repos/nodejs/node'],
-    ['NY Fed · Fed funds rate', 'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/1.json']
-  ].map(([name, url], i) => ({
-    id: 'live' + i, method: 'GET', name, url,
-    headers: [['Accept', 'application/json']], format: 'JSON', body: ''
-  }))
-  return [['Live APIs', live], ['Local examples', examples]]
 }

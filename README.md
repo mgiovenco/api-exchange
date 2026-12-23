@@ -8,19 +8,15 @@ A shared HTTP client for a small, trusted team. Everyone edits the same collecti
 2. Run `npm start`. See [Storage and recovery](#storage-and-recovery) before upgrading. Open [the workspace](http://127.0.0.1:3010) or use the address printed if you set `PORT`.
 3. The first account owns the workspace. Choose a password of 12–256 characters and keep it safe. There is no recovery. Existing owners can sign in as before. Their old requests stay private.
 
-Try **Service status** locally. Set the `code` parameter to `503` and click **Send**. Try **Echo JSON** to compare the request body with the response.
-
 ## Invite a teammate
 
 Run one Node process on one trusted machine. Everyone needs the same instance. The owner opens **Team & keys → Invite teammate** and privately shares the single-use code, valid for 24 hours. The recipient opens **Joining a team?**, enters the code, chooses a new username and password, then signs in.
 
-The app listens only on IPv4 loopback. For a private pilot, teammates with authorized SSH forwarding access can run this on their own computer, replacing the example destination.
+For team access, follow [Hosting a private pilot](#hosting-a-private-pilot). The local mode can reach private services and is intended for individual use.
 
-```sh
-ssh -N -L 127.0.0.1:3010:127.0.0.1:3010 user@team-host
-```
+## Send a request
 
-Use the same port at both ends. Open the local address above while the tunnel is active. Use separate OS accounts with restricted forwarding access. Keep the database and host account private. Do not expose this development server directly to the internet.
+Paste a full public HTTP or HTTPS URL and choose **Send**. No environment setup is required. Use HTTPS for sensitive data. Redirects are displayed so you can review the next destination.
 
 ## Share a request
 
@@ -63,7 +59,7 @@ Run `npm run backup -- /absolute/private/backup-directory` to create a timestamp
 
 ## Hosting a private pilot
 
-`npm start` is local HTTP on loopback. It allows local demos, the two built-in public API origins and owner-configured HTTPS origins. A local cookie lacks the Secure flag. Keep the local server off public networks.
+`npm start` is local HTTP on loopback. Paste any HTTP or HTTPS URL into the editor without configuring an environment. Anyone signed in can send requests to services reachable from this computer, including internal services. Use hosted mode for shared deployments. A local cookie lacks the Secure flag. Keep the local server off public networks.
 
 For hosted mode, use one dedicated service account on a trusted machine. Initialize the owner locally before connecting the gateway. Then stop the local process. Configure these settings in the service environment and run `npm run hosted` under the same account.
 
@@ -74,10 +70,12 @@ For hosted mode, use one dedicated service account on a trusted machine. Initial
 | `WORKSPACE_KEY_FILE` | Absolute path to the existing 32-byte key |
 | `API_TARGETS` | `[{"environment":"QA","origin":"https://qa.example.org","ip":"192.0.2.10"}]` |
 
-The example addresses are placeholders. Each target needs a unique HTTPS DNS origin, exact environment name and trusted IPv4 address. Use `[]` for demos only. Set matching base URLs in **Team & keys**. Node connects to the configured address and verifies TLS against the hostname. Update pins when addresses change. External examples also need approval in hosted mode.
+The example addresses are placeholders. Each target needs a unique HTTPS DNS origin, exact environment name and trusted IPv4 address. Use `[]` for public websites only. This now permits outbound public traffic. Set matching base URLs in **Team & keys**. Node connects to the configured address and verifies TLS against the hostname. Update pins when addresses change.
+
+Hosted mode checks all returned IP addresses and connects to a selected public address without a second lookup. Private, special-use, local-interface and pinned addresses are excluded from public routing. Internal APIs and configured Production destinations require matching entries in both API_TARGETS and **Team & keys**. Register every Production origin. The app cannot infer which public websites your organization treats as production.
 
 - Put an HTTPS gateway on the same host, preserve the public Host and Origin, and forward to `127.0.0.1:PORT`. Node does not terminate TLS. Restrict gateway access to your team with corporate MFA and network controls. The application still requires its own login.
-- Disable sensitive header and payload logging at the gateway. Enforce request and login limits there. Restrict outbound traffic independently to approved IPs and ports. Never approve infrastructure management endpoints.
+- Disable sensitive header and payload logging at the gateway. Enforce request and login limits there. Use network egress controls to block management endpoints, internal networks and organization-specific routes except for approved APIs. Never approve infrastructure management endpoints.
 - Sessions use HttpOnly, SameSite=Strict cookies with Secure in hosted mode. A separate CSRF value is stored per tab. Sessions expire after 30 minutes idle or eight hours total. Keep one Node process per database.
 - This is a private pilot. Arrange independent review, monitored backups and off-host audit retention before handling production data.
 
@@ -85,10 +83,11 @@ The example addresses are placeholders. Each target needs a unique HTTPS DNS ori
 
 | File | Responsibility |
 | --- | --- |
-| [server.js](server.js) | HTTP routes, session checks, demos and dispatch |
+| [server.js](server.js) | HTTP routes, session checks and dispatch |
 | [api.js](api.js) | Workspace rendering, request preparation, outbound HTTP and response formatting |
 | [security.js](security.js) | Accounts, sessions, encryption and private requests |
 | [access.js](access.js) | Shared encryption, role management and audit events |
+| [destination.js](destination.js) | Hosted address checks and connection selection |
 | [config.js](config.js) | Hosted configuration validation |
 | [backup.js](backup.js) | SQLite backup and integrity check |
 | [team.js](team.js) | Collections, versions, environments, personal placeholders and activity |

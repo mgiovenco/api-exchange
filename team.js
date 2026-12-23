@@ -209,7 +209,7 @@ export function createTeam(db, user, admin, seal, open, access, filename, option
     return settings(key)
   }
 
-  function resolve(key, data, origin) {
+  function resolve(key, data) {
     const env = data.environment || environments[0]
     check(data.environment === undefined || environments.includes(data.environment), 'Unknown environment.')
     const root = base(env)
@@ -221,19 +221,14 @@ export function createTeam(db, user, admin, seal, open, access, filename, option
     const url = new URL(template ? root + data.url.slice(11) : data.url)
     check(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password,
       'Use an HTTP(S) URL without embedded credentials.')
-    const demo = url.origin === origin && url.pathname.startsWith('/demo/')
     const approved = environments.filter(name => base(name) && new URL(base(name)).origin === url.origin)
     const target = options.targets?.get(url.origin)
-    const examples = ['https://api.github.com','https://markets.newyorkfed.org']
-    const allowed = options.hosted
-      ? target && approved.includes(target.environment)
-      : approved.length || examples.includes(url.origin) || options.localOrigins?.has(url.origin)
-    check(demo || allowed, 'Destination is not approved for this workspace.', 403)
-    const production = env === 'Production' || approved.includes('Production') || target?.environment === 'Production'
-    if (production && !demo) {
-      check(env === 'Production', 'Select Production before sending to this destination.', 403)
+    if (options.hosted && (target || approved.length)) {
+      check(target && approved.includes(target.environment), 'Destination is not approved for this workspace.', 403)
     }
+    const production = env === 'Production' || approved.includes('Production') || target?.environment === 'Production'
     if (production) {
+      check(env === 'Production', 'Select Production before sending to this destination.', 403)
       check(access.rights(user(key)).production, 'Production access required.', 403)
     }
     const headers = data.headers.map(([name, value]) => {

@@ -456,6 +456,7 @@ function workspace(initial, team, revision) {
         count++
       }
     }
+    $('empty').textContent = query ? 'No matching requests' : historyMode ? 'No recent requests' : 'No saved requests yet'
     $('empty').hidden = count > 0
     $('clear').hidden = !historyMode || !$('library').querySelector('[data-history="true"]')
   }
@@ -684,13 +685,13 @@ function workspace(initial, team, revision) {
     }
   }
 
-  async function send(example = false) {
+  async function send() {
     if (pending) {
       pending.abort()
       return
     }
     try {
-      if (!example && environment().name === 'Production' && !confirm('Send this request with Production selected?')) {
+      if (environment().name === 'Production' && !confirm('Send this request with Production selected?')) {
         return
       }
       if (requestOrigin && requestOrigin !== destination() &&
@@ -702,10 +703,8 @@ function workspace(initial, team, revision) {
       $('send').formNoValidate = true
       response = null
       display()
-      response = await api('/send', { ...fields(), example }, pending.signal)
-      if (!example) {
-        await update('/refresh')
-      }
+      response = await api('/send', fields(), pending.signal)
+      await update('/refresh')
     } catch (error) {
       response = {error: error.name === 'AbortError' ? 'Request canceled.' : error.message}
     } finally {
@@ -767,5 +766,4 @@ function workspace(initial, team, revision) {
   }
 
   openRequest(initial)
-  send(true)
 }
