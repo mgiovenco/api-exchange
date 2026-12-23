@@ -1,3 +1,4 @@
+import { createAccess, digest } from './access.js'
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, randomUUID, scrypt, createCipheriv, createDecipheriv } from 'node:crypto'
 import { createTeam } from './team.js'
@@ -27,7 +28,7 @@ function open(key, id, bytes) {
   return JSON.parse(text.toString())
 }
 
-export function createSecurity(filename) {
+export function createSecurity(filename, options = {}) {
   const db = new DatabaseSync(filename)
   db.exec(`
     CREATE TABLE IF NOT EXISTS owner (
@@ -53,8 +54,15 @@ export function createSecurity(filename) {
   const users = new WeakMap()
   const user = key => users.get(key)
   const admin = key => owner().username === user(key)
-  const team = createTeam(db, user, admin, seal, open)
   const sessions = new Map()
+  const access = createAccess(db, user, owner, sessions, logout)
+  let team
+  try {
+    team = createTeam(db, user, admin, seal, open, access, filename, options)
+  } catch (error) {
+    db.close()
+    throw error
+  }
   let failures = []
   let authenticating = false
 
@@ -64,7 +72,7 @@ export function createSecurity(filename) {
   }
   function expire() {
     for (const [token, session] of sessions) {
-      if (session.until <= Date.now()) {
+      if (Math.min(session.until, session.deadline) <= Date.now()) {
         logout(token)
       }
     }
@@ -72,8 +80,8 @@ export function createSecurity(filename) {
   const timer = setInterval(expire, 30000).unref()
 
   async function login({ username, password, invite }, setup) {
-    failures = failures.filter(time => time > Date.now() - 60000)
-    if (authenticating || failures.length >= 5) {
+    failures = failures.filter(attempt => attempt.time > Date.now() - 60000)
+    if (authenticating || failures.length >= 40 || failures.filter(a => a.name === String(username).trim()).length >= 5) {
       fail(429, 'Wait a minute before trying again.')
     }
     const first = owner()
@@ -88,7 +96,9 @@ export function createSecurity(filename) {
     const account = first?.username === username ? first :
       db.prepare('SELECT * FROM members WHERE username = ?').get(username)
     const joining = !setup && Boolean(invite)
-    if (joining && (account || !db.prepare('SELECT 1 FROM invites WHERE code = ? AND expires > ?').get(invite, Date.now()))) {
+    if (joining && (account || !db.prepare('SELECT 1 FROM invites WHERE code = ? AND expires > ?').get(digest(invite), Date.now()))) {
+      failures.push({ name: username, time: Date.now() })
+      access.log('Unknown', 'Invitation denied')
       fail(400, 'Invalid invitation or username already taken.')
     }
     const salt = account?.salt ?? randomBytes(16)
@@ -98,27 +108,31 @@ export function createSecurity(filename) {
       if (setup) {
         db.prepare('INSERT INTO owner VALUES (1, ?, ?, ?)').run(username.trim(), salt, seal(key, 'owner', true))
       } else if (joining) {
-        if (!db.prepare('DELETE FROM invites WHERE code = ? AND expires > ?').run(invite, Date.now()).changes) {
+        if (!db.prepare('DELETE FROM invites WHERE code = ? AND expires > ?').run(digest(invite), Date.now()).changes) {
           fail(400, 'Invitation expired.')
         }
         db.prepare('INSERT INTO members VALUES (?, ?, ?)').run(username, salt, seal(key, 'member:' + username, true))
+        db.prepare("INSERT INTO permissions VALUES (?, 'Viewer', 0)").run(username)
       } else {
         try {
           open(key, account === first ? 'owner' : 'member:' + username, account.verifier)
-          if (account.username !== username.trim()) {
+          if (account.username !== username || access.rights(username).role === 'Disabled') {
             throw Error()
           }
         } catch {
           key.fill(0)
-          failures.push(Date.now())
+          failures.push({ name: username, time: Date.now() })
+          access.log(account ? username : 'Unknown', 'Sign-in denied')
           fail(401, 'Incorrect username or password.')
         }
       }
-      failures = []
+      failures = failures.filter(attempt => attempt.name !== username)
+      access.log(username, setup ? 'Owner created' : joining ? 'Joined workspace' : 'Signed in')
       const token = randomBytes(32).toString('hex')
       users.set(key, username)
-      sessions.set(token, { key, until: Date.now() + idle })
-      return { token }
+      const csrf = randomBytes(32).toString('hex')
+      sessions.set(token, { key, csrf, until: Date.now() + idle, deadline: Date.now() + 8 * 3600000 })
+      return { token, csrf }
     } finally {
       authenticating = false
     }
@@ -170,7 +184,19 @@ export function createSecurity(filename) {
   }
 
   return {
-    team, login, unlock, logout, read, list, save,
+    access, team, login,
+    denied: key => access.log(user(key), "Outbound request denied"),
+    signOut(token) {
+      access.log(user(unlock(token)), "Signed out")
+      logout(token)
+    },
+    authenticate(token, csrf, touch) {
+      const key = unlock(token, false)
+      if (sessions.get(token).csrf !== csrf) {
+        fail(401, 'Sign in again.')
+      }
+      return unlock(token, touch)
+    }, unlock, logout, read, list, save,
     importAll(key, items) {
       db.exec('BEGIN')
       try {

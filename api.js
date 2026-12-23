@@ -1,3 +1,4 @@
+import { request as httpsRequest } from 'node:https'
 import { readFileSync } from 'node:fs'
 
 // All outgoing HTTP is isolated here. Only explicitly entered headers are forwarded.
@@ -117,7 +118,24 @@ export function prepare(data) {
   return { url: item.url, method: item.method, body: item.body, headers: [...headers] }
 }
 
-export async function sendRequest(input, signal) {
+// Connect only to the configured address. TLS still verifies the original hostname.
+function pinnedRequest(url, options, pin) {
+  return new Promise((resolve, reject) => {
+    options.headers.set('accept-encoding', 'identity')
+    const req = httpsRequest(url, {
+      method: options.method, signal: options.signal, agent: false, family: 4,
+      headers: Object.fromEntries(options.headers),
+      lookup: (_host, _options, done) => done(null, pin.ip, 4)
+    }, stream => resolve({
+      status: stream.statusCode, statusText: stream.statusMessage,
+      headers: Object.entries(stream.headers), body: stream
+    }))
+    req.on('error', reject)
+    req.end(options.body)
+  })
+}
+
+export async function sendRequest(input, signal, pin) {
   if (!input || !methods.includes(input.method) || typeof input.url !== 'string' || !Array.isArray(input.headers)) {
     throw Error('Invalid request')
   }
@@ -128,7 +146,7 @@ export async function sendRequest(input, signal) {
   const headers = new Headers()
   for (const [name, value] of input.headers) {
     if (managed.includes(name.toLowerCase()) || name.toLowerCase().startsWith('proxy-')) {
-      throw Error('Cannot override transport header: ' + name)
+      throw Error('Cannot override a transport header.')
     }
     headers.append(name, value)
   }
@@ -140,10 +158,11 @@ export async function sendRequest(input, signal) {
   const started = performance.now()
   const timeout = AbortSignal.timeout(15000)
   try {
-    const response = await fetch(url, {
+    const options = {
       method, headers, body: body || undefined, redirect: 'manual',
       signal: AbortSignal.any([signal, timeout])
-    })
+    }
+    const response = pin ? await pinnedRequest(url, options, pin) : await fetch(url, options)
     const chunks = []
     let size = 0
     let truncated = false

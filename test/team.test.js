@@ -21,7 +21,9 @@ async function setup(t, file = ':memory:') {
   const owner = app.unlock((await app.login({ username: 'Owner', password: randomUUID() }, true)).token)
   const { code } = app.team.action(owner, '/invite', {})
   const account = { username: 'Editor', password: randomUUID() }
-  const editor = app.unlock((await app.login({ ...account, invite: code }, false)).token)
+  await app.login({ ...account, invite: code }, false)
+  app.access.manage(owner, '/permissions', { username: 'Editor', role: 'Editor', production: false })
+  const editor = app.unlock((await app.login(account, false)).token)
   return { app, owner, editor, code, account, team: app.team }
 }
 

@@ -1,3 +1,4 @@
+import { digest, sharedHistory } from './access.js'
 import { randomUUID } from 'node:crypto'
 
 const environments = ['Development', 'QA', 'UAT', 'Production']
@@ -42,7 +43,7 @@ function definition(data) {
     documentation: text(data.documentation || '', 8000) }
 }
 
-export function createTeam(db, user, admin, seal, open) {
+export function createTeam(db, user, admin, seal, open, access, filename, options) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS versions (
       seq INTEGER PRIMARY KEY, id TEXT, version INTEGER, author TEXT, time INTEGER,
@@ -57,15 +58,16 @@ export function createTeam(db, user, admin, seal, open) {
       environment TEXT, status TEXT, duration INTEGER, version INTEGER
     );
   `)
+  const { encode, decode } = sharedHistory(db, filename, seal, open, options.keyPath)
   function revision() {
     return db.prepare('SELECT max(seq) AS seq FROM versions').get().seq || 0
   }
-  const latest = id => db.prepare('SELECT * FROM versions WHERE id = ? ORDER BY version DESC LIMIT 1').get(id)
+  const latest = id => decode(db.prepare('SELECT * FROM versions WHERE id = ? ORDER BY version DESC LIMIT 1').get(id))
   const base = name => db.prepare('SELECT base FROM environments WHERE name = ?').get(name)?.base || ''
   const secretId = (key, env) => 'credentials:' + user(key) + ':' + env
 
   function settings(key) {
-    return { username: user(key), admin: admin(key), environments: environments.map(name => ({
+    return { username: user(key), ...access.rights(user(key)), admin: admin(key), environments: environments.map(name => ({
       name, base: base(name), configured: Boolean(db.prepare(
         'SELECT 1 FROM credentials WHERE username = ? AND environment = ?').get(user(key), name))
     })) }
@@ -76,7 +78,7 @@ export function createTeam(db, user, admin, seal, open) {
       seq IN (SELECT max(seq) FROM versions GROUP BY id) ORDER BY seq DESC`).all()
     const collections = new Map()
     for (const row of rows) {
-      const { collection, name, method, url } = JSON.parse(row.snapshot)
+      const { collection, name, method, url } = JSON.parse(decode(row).snapshot)
       if (!collections.has(collection)) {
         collections.set(collection, [])
       }
@@ -100,7 +102,7 @@ export function createTeam(db, user, admin, seal, open) {
     let snapshot
     let comment = text(data.comment || '', 500)
     if (data.restore) {
-      const old = db.prepare('SELECT snapshot FROM versions WHERE id = ? AND version = ?').get(id, data.restore)
+      const old = decode(db.prepare('SELECT * FROM versions WHERE id = ? AND version = ?').get(id, data.restore))
       check(old, 'Version missing.')
       snapshot = old.snapshot
       comment = 'Restored v' + data.restore
@@ -122,30 +124,58 @@ export function createTeam(db, user, admin, seal, open) {
     }
     // Append only. The unique (id, version) also guards concurrent inserts.
     db.prepare('INSERT INTO versions VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)').run(
-      id, version + 1, user(key), Date.now(), comment, snapshot, data.archive ? 1 : 0)
+      id, version + 1, user(key), Date.now(), '', encode(id, version + 1, snapshot, comment), data.archive ? 1 : 0)
     return { id }
   }
 
   function action(key, path, data) {
     if (path === '/publish') {
-      return publish(key, data)
+      check(['Admin','Editor'].includes(access.rights(user(key)).role), 'Editor access required.', 403)
+      const result = publish(key, data)
+      access.log(user(key), data.archive ? 'Archived' : data.restore ? 'Restored' : 'Published', result.id)
+      return result
+    }
+    if (path === '/redact') {
+      check(admin(key), 'Owner only.', 403)
+      const current = latest(data.id)
+      check(current && current.version === data.version, 'Refresh versions before redacting.', 409)
+      const removed = JSON.stringify({ collection: 'Removed', name: 'Redacted', method: 'GET',
+        url: 'https://example.invalid/', headers: [], body: '', format: 'Text', documentation: '' })
+      const rows = db.prepare('SELECT seq, version FROM versions WHERE id = ?').all(data.id)
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const replace = db.prepare("UPDATE versions SET snapshot=?, comment='', archived=1 WHERE seq=?")
+        for (const row of rows) {
+          replace.run(encode(data.id, row.version, removed, 'Redacted'), row.seq)
+        }
+        db.prepare('INSERT INTO versions VALUES (NULL, ?, ?, ?, ?, ?, ?, 1)').run(
+          data.id, current.version + 1, user(key), Date.now(), '',
+          encode(data.id, current.version + 1, removed, 'History redacted'))
+        access.log(user(key), 'Redacted request history', data.id)
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+      return {}
     }
     if (path === '/versions') {
       return db.prepare('SELECT * FROM versions WHERE id = ? ORDER BY version DESC').all(data.id)
-        .map(({ snapshot, ...row }) => ({ ...row, item: JSON.parse(snapshot) }))
+        .map(decode).map(({ snapshot, ...row }) => ({ ...row, item: JSON.parse(snapshot) }))
     }
     if (path === '/activity') {
       const offset = Math.max(0, Number(data.offset) || 0)
       if (data.runs) {
         return db.prepare('SELECT * FROM executions ORDER BY seq DESC LIMIT 51 OFFSET ?').all(offset)
       }
-      return db.prepare(`SELECT id, version, author, time, comment, archived,
-        json_extract(snapshot, '$.name') AS name FROM versions ORDER BY seq DESC LIMIT 51 OFFSET ?`).all(offset)
+      return db.prepare('SELECT * FROM versions ORDER BY seq DESC LIMIT 51 OFFSET ?').all(offset)
+        .map(decode).map(({ snapshot, ...row }) => ({ ...row, name: JSON.parse(snapshot).name }))
     }
     if (path === '/invite') {
       check(admin(key), 'Owner only.', 403)
       const code = randomUUID()
-      db.prepare('INSERT INTO invites VALUES (?, ?)').run(code, Date.now() + 86400000)
+      db.prepare('INSERT INTO invites VALUES (?, ?)').run(digest(code), Date.now() + 86400000)
+      access.log(user(key), 'Created invitation')
       return { code }
     }
     const env = data.environment
@@ -155,15 +185,20 @@ export function createTeam(db, user, admin, seal, open) {
       const url = new URL(data.base)
       check(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash,
         'Enter an HTTPS base URL without credentials, query or fragment.')
+      if (options.hosted) {
+        check(options.targets.get(url.origin)?.environment === env, 'Origin not approved for this environment.', 403)
+      }
       const value = url.href.replace(/\/$/, '')
       check(base(env) === data.previous, 'Environment changed. Refresh first.', 409)
       db.prepare('INSERT OR REPLACE INTO environments VALUES (?, ?)').run(env, value)
+      access.log(user(key), 'Changed environment', env)
     } else if (path === '/credentials') {
       check(base(env) && base(env) === data.base, 'Configure or refresh the environment first.')
       const values = { base: data.base }
       for (const field of ['accessToken','apiKey','clientId','password']) {
         values[field] = text(data[field] || '', 8192)
       }
+      access.log(user(key), data.clear ? 'Cleared credentials' : 'Replaced credentials', env)
       if (data.clear) {
         db.prepare('DELETE FROM credentials WHERE username = ? AND environment = ?').run(user(key), env)
       } else {
@@ -184,12 +219,22 @@ export function createTeam(db, user, admin, seal, open) {
       check(/^\{\{baseUrl\}\}(\/|$)/.test(data.url), 'Use {{baseUrl}}/path.')
     }
     const url = new URL(template ? root + data.url.slice(11) : data.url)
-    // Once teammates join, only owner-approved origins and built-in examples are available.
+    check(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password,
+      'Use an HTTP(S) URL without embedded credentials.')
     const demo = url.origin === origin && url.pathname.startsWith('/demo/')
-    const approved = environments.some(name => base(name) && new URL(base(name)).origin === url.origin)
-    if (db.prepare('SELECT 1 FROM members LIMIT 1').get()) {
-      check(demo || approved || ['https://api.github.com','https://markets.newyorkfed.org'].includes(url.origin),
-        'Ask the owner to configure this HTTPS origin as an environment.', 403)
+    const approved = environments.filter(name => base(name) && new URL(base(name)).origin === url.origin)
+    const target = options.targets?.get(url.origin)
+    const examples = ['https://api.github.com','https://markets.newyorkfed.org']
+    const allowed = options.hosted
+      ? target && approved.includes(target.environment)
+      : approved.length || examples.includes(url.origin) || options.localOrigins?.has(url.origin)
+    check(demo || allowed, 'Destination is not approved for this workspace.', 403)
+    const production = env === 'Production' || approved.includes('Production') || target?.environment === 'Production'
+    if (production && !demo) {
+      check(env === 'Production', 'Select Production before sending to this destination.', 403)
+    }
+    if (production) {
+      check(access.rights(user(key)).production, 'Production access required.', 403)
     }
     const headers = data.headers.map(([name, value]) => {
       check(typeof name === 'string' && typeof value === 'string', 'Invalid header.')
@@ -211,7 +256,7 @@ export function createTeam(db, user, admin, seal, open) {
 
   function record(key, data, request, status, duration) {
     const row = typeof data.sharedId === 'string' && Number.isInteger(data.sharedVersion)
-      ? db.prepare('SELECT snapshot, version FROM versions WHERE id = ? AND version = ?').get(data.sharedId, data.sharedVersion)
+      ? decode(db.prepare('SELECT * FROM versions WHERE id = ? AND version = ?').get(data.sharedId, data.sharedVersion))
       : null
     const name = row ? JSON.parse(row.snapshot).name : 'Personal request'
     db.prepare('INSERT INTO executions VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)').run(

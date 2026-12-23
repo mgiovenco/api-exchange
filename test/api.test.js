@@ -16,21 +16,23 @@ async function listen(t, server) {
 }
 
 async function setup(t) {
-  const origin = await listen(t, createApp())
+  const localOrigins = new Set()
+  const origin = await listen(t, createApp(':memory:', { localOrigins }))
   const headers = { origin, 'Content-Type': 'application/json', 'X-Exchange-Client': 'local' }
   const setup = await fetch(origin + '/setup', {
     method: 'POST', headers, body: JSON.stringify({ username: 'test', password: crypto.randomUUID() })
   })
-  const { token } = await setup.json()
+  const { csrf } = await setup.json()
+  const cookie = setup.headers.get('set-cookie').split(';')[0]
   async function send(fields, overrides) {
     const response = await fetch(origin + '/exchange', {
       method: 'POST',
-      headers: { ...headers, 'X-Session': token, ...overrides },
+      headers: { ...headers, cookie, 'X-CSRF': csrf, ...overrides },
       body: JSON.stringify({ method: 'GET', headers: [], body: '', ...fields })
     })
     return { code: response.status, data: await response.json() }
   }
-  return { origin, send }
+  return { origin, send, localOrigins }
 }
 
 test('only workspace assets are served', async t => {
@@ -51,7 +53,7 @@ test('only supported methods, URLs and transport headers are accepted', async t 
     { method: 'UNKNOWN' }, { url: 'file:///example' }, { body: 'GET body' },
     { url: 'https://user:pass@example.org' }, { headers: [['Host', 'other']] }
   ]) {
-    assert.equal((await send({url: origin,...invalid})).code, 400)
+    assert.equal((await send({url: origin + '/demo/status',...invalid})).code, 400)
   }
 })
 
@@ -76,19 +78,21 @@ test('upstream errors and HEAD are valid responses', async t => {
 })
 
 test('forwards explicit headers and returns redirects without following them', async t => {
-  const { send } = await setup(t)
+  const { send, localOrigins } = await setup(t)
   const url = await listen(t, createServer((req,res)=>{
     res.writeHead(302, {Location: '/elsewhere'})
     res.end(req.headers['x-example'])
   }))
+  localOrigins.add(url)
   const {data} = await send({url,headers:[['X-Example','demo']]})
   assert.equal(data.status,302)
   assert.equal(data.body,'demo')
 })
 
 test('limits both directions', async t => {
-  const { send } = await setup(t)
+  const { send, localOrigins } = await setup(t)
   const url = await listen(t, createServer((req,res)=>res.end('a'.repeat(maxBytes+100))))
+  localOrigins.add(url)
   const {data} = await send({url})
   assert.equal(data.truncated,true)
   assert.equal(data.body.length,maxBytes)
@@ -138,4 +142,12 @@ test('pretty view preserves the original response', () => {
   const result = present({}, draft, { body: '{"value":1}' }, true)
   assert.equal(result.body, '{"value":1}')
   assert.equal(result.lines.length, 3)
+})
+
+test('a session requires both the cookie and matching CSRF proof', async t => {
+  const { send, origin } = await setup(t)
+  const request = { url: origin + '/demo/status' }
+  assert.equal((await send(request, { cookie: '' })).code, 401)
+  assert.equal((await send(request, { 'X-CSRF': '' })).code, 401)
+  assert.equal((await send({ url: 'https://unknown.invalid/' })).code, 403)
 })

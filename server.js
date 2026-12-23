@@ -1,3 +1,4 @@
+import { hostedConfig } from './config.js'
 import { loginPage, workspaceView, prepare, sendRequest, present } from './api.js'
 import { createSecurity } from './security.js'
 import { mkdirSync } from 'node:fs'
@@ -62,19 +63,35 @@ async function demo(req, res, url) {
   return json(res, 404, { error: 'Unknown sample endpoint' })
 }
 
-export function createApp(filename = ':memory:') {
-  const library = createSecurity(filename)
+export function createApp(filename = ':memory:', options = {}) {
+  const library = createSecurity(filename, options)
+  if (options.hosted && !library.initialized()) {
+    library.close()
+    throw Error('Create the owner locally before starting hosted mode.')
+  }
+  const active = new WeakMap()
+  let total = 0
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
-    const host = '127.0.0.1:' + req.socket.localPort
+    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'")
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    const local = 'http://127.0.0.1:' + req.socket.localPort
+    const origin = options.origin || local
+    const host = new URL(origin).host
+    const internalDemo = req.headers.host === new URL(local).host && req.url.startsWith('/demo/')
+    if (options.hosted) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000')
+    }
     // A webpage on another origin must never use this local client as its proxy.
-    if (req.headers.host !== host || !req.url.startsWith('/') || req.url.startsWith('//')) {
-      return json(res, 403, { error: 'Use http://' + host })
+    if ((req.headers.host !== host && !internalDemo) || !req.url.startsWith('/') || req.url.startsWith('//')) {
+      return json(res, 403, { error: 'Unexpected host' })
     }
     try {
-      const url = new URL(req.url, 'http://' + host)
+      const url = new URL(req.url, origin)
+      if (internalDemo && !url.pathname.startsWith('/demo/')) {
+        return json(res, 403, { error: 'Unexpected path' })
+      }
       const asset = assets.get(url.pathname)
       if (asset && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' })
@@ -94,35 +111,47 @@ export function createApp(filename = ':memory:') {
       if (req.method !== 'POST') {
         return json(res, 404, { error: 'Not found' })
       }
-      if (req.headers.origin !== 'http://' + host || req.headers['content-type'] !== 'application/json' ||
+      if (req.headers.origin !== origin || req.headers['content-type'] !== 'application/json' ||
           req.headers['x-exchange-client'] !== 'local') {
         return json(res, 403, { error: 'Only the local workspace may send requests.' })
       }
-      const token = req.headers['x-session']
-      if (path === '/logout') {
-        library.logout(token)
-        return json(res, 200, {})
+      const cookie = options.hosted ? '__Host-exchange' : 'exchange_' + req.socket.localPort
+      const token = (req.headers.cookie || '').split(/; */).find(part => part.startsWith(cookie + '='))?.slice(cookie.length + 1)
+      function setSession(value) {
+        const flags = '; Path=/; HttpOnly; SameSite=Strict' + (options.hosted ? '; Secure' : '')
+        res.setHeader('Set-Cookie', cookie + '=' + value + flags + (value ? '' : '; Max-Age=0'))
       }
       const data = JSON.parse(await readBody(req))
       if (path === '/login' || path === '/setup') {
         if (path === '/setup' && 'repeat' in data && data.password !== data.repeat) {
           throw Error('The two passwords do not match.')
         }
-        return json(res, 200, await library.login(data, path === '/setup'))
+        const session = await library.login(data, path === '/setup')
+        library.logout(token)
+        setSession(session.token)
+        return json(res, 200, { csrf: session.csrf })
       }
-      const key = library.unlock(token, path !== '/changes')
+      const key = library.authenticate(token, req.headers['x-csrf'], path !== '/changes')
+      if (path === '/logout') {
+        library.signOut(token)
+        setSession('')
+        return json(res, 200, {})
+      }
+      if (['/members','/permissions','/audit','/cancel-invites'].includes(path)) {
+        return json(res, 200, library.access.manage(key, path, data))
+      }
       if (path === '/changes') {
         const revision = library.team.revision()
         if (revision === data.revision) {
           return json(res, 200, { revision })
         }
-        return json(res, 200, workspaceView(library, key, 'http://' + host, '/refresh', {}))
+        return json(res, 200, workspaceView(library, key, origin, '/refresh', {}))
       }
-      if (['/publish','/versions','/activity','/invite','/credentials','/environment'].includes(path)) {
+      if (['/publish','/redact','/versions','/activity','/invite','/credentials','/environment'].includes(path)) {
         return json(res, 200, library.team.action(key, path, data))
       }
       if (['/workspace', '/select', '/store', '/discard', '/refresh', '/clear'].includes(path)) {
-        return json(res, 200, workspaceView(library, key, 'http://' + host, path, data))
+        return json(res, 200, workspaceView(library, key, origin, path, data))
       }
       if (path === '/library') {
         return json(res, 200, library.list(key))
@@ -146,13 +175,36 @@ export function createApp(filename = ':memory:') {
       }
       const controller = new AbortController()
       res.on('close', () => controller.abort())
-      const resolved = library.team.resolve(key, data, 'http://' + host)
+      let resolved
+      try {
+        resolved = library.team.resolve(key, data, origin)
+      } catch (error) {
+        if (error.status === 403) {
+          library.denied(key)
+        }
+        throw error
+      }
       const request = path === '/send' ? prepare(resolved) : resolved
+      const target = new URL(request.url)
+      const demoRequest = target.origin === origin && target.pathname.startsWith('/demo/')
+      const pin = options.targets?.get(target.origin)
+      if (options.hosted && !demoRequest && !pin) {
+        return json(res, 403, { error: 'Unapproved destination' })
+      }
+      const count = active.get(key) || 0
+      if (count >= 4 || total >= 32) {
+        return json(res, 429, { error: 'Too many active requests.' })
+      }
       const started = performance.now()
+      active.set(key, count + 1)
+      total++
       let result
       try {
-        result = await sendRequest(request, controller.signal)
+        const outgoing = demoRequest ? { ...request, url: local + target.pathname + target.search } : request
+        result = await sendRequest(outgoing, controller.signal, pin)
       } finally {
+        total--
+        active.set(key, active.get(key) - 1)
         library.team.record(key, data, request, result?.status || (controller.signal.aborted ? 'Canceled' : 'Failed'),
           performance.now() - started)
       }
@@ -168,11 +220,15 @@ export function createApp(filename = ':memory:') {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const options = process.argv.includes('--hosted') ? hostedConfig(process.env) : {}
+  if (!options.hosted && (process.env.PUBLIC_ORIGIN || process.env.WORKSPACE_KEY_FILE || process.env.API_TARGETS)) {
+    throw Error('Hosted settings detected. Use npm run hosted.')
+  }
   const port = Number(process.env.PORT ?? 3010)
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw Error('PORT must be an integer from 1 to 65535')
   }
   const dir = join(homedir(), '.api-exchange')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  createApp(join(dir, 'workspace.sqlite')).listen(port, '127.0.0.1', () => console.log('API Exchange · http://127.0.0.1:' + port))
+  createApp(join(dir, 'workspace.sqlite'), options).listen(port, '127.0.0.1', () => console.log('API Exchange · ' + (options.origin || 'http://127.0.0.1:' + port)))
 }

@@ -354,3 +354,5 @@ summary { cursor:pointer }
 
 nav h3, #crumb { overflow-wrap:anywhere }
 #crumb { max-width:38% }
+
+#teamDialog input[type=checkbox] { width:auto; margin-inline:auto }

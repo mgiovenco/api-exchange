@@ -11,14 +11,23 @@ async function start(file) {
   const server = createApp(file).listen(0, '127.0.0.1')
   await once(server, 'listening')
   const origin = 'http://127.0.0.1:' + server.address().port
+  const tokens = new Map()
   return {
     async post(path, data, token = '') {
       const response = await fetch(origin + path, {
         method: 'POST',
-        headers: { origin, 'X-Exchange-Client': 'local', 'X-Session': token, 'Content-Type': 'application/json' },
+        headers: { origin, 'X-Exchange-Client': 'local', Cookie: tokens.get(token) || '', 'X-CSRF': token, 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
       })
-      return { status: response.status, result: await response.json() }
+      const result = await response.json()
+      if (result.csrf) {
+        const cookie = response.headers.get('set-cookie')
+        assert.match(cookie, /HttpOnly; SameSite=Strict/)
+        assert.equal(result.token, undefined)
+        tokens.set(result.csrf, cookie.split(';')[0])
+        result.token = result.csrf
+      }
+      return { status: response.status, result }
     },
     async close() {
       if (!server.listening) {

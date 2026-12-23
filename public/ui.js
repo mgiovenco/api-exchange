@@ -43,10 +43,11 @@ function node(tag, text, className = '') {
   item.className = className
   return item
 }
-let session = sessionStorage.getItem('exchangeSession')
+sessionStorage.removeItem('exchangeSession')
+let session = sessionStorage.getItem('exchangeCsrf')
 let lockTimer
 function lock() {
-  sessionStorage.removeItem('exchangeSession')
+  sessionStorage.removeItem('exchangeCsrf')
   document.body.hidden = true
   location.reload()
 }
@@ -62,7 +63,7 @@ async function api(path, data = {}, signal) {
     headers: {
       'Content-Type': 'application/json',
       'X-Exchange-Client': 'local',
-      'X-Session': session || ''
+      'X-CSRF': session || ''
     },
     body: JSON.stringify(data)
   })
@@ -98,8 +99,8 @@ $('login').onsubmit = async event => {
     const result = await api(form.getAttribute('action'), {
       username: $('username').value.trim(), password: $('password').value, repeat: $('repeat').value, invite: $('invite').value.trim()
     })
-    session = result.token
-    sessionStorage.setItem('exchangeSession', session)
+    session = result.csrf
+    sessionStorage.setItem('exchangeCsrf', session)
     await start()
   } catch (error) {
     if ($('enter')) {
@@ -215,8 +216,16 @@ function workspace(initial, team, revision) {
   $('settings').onclick = handle(async () => {
     await update('/refresh')
     const env = environment()
-    panel(env.name + ' · ' + team.username, 'Use {{baseUrl}}/path in a request. Changing the base requires everyone to re-enter their credentials.')
+    panel(env.name + ' · ' + team.username + ' · ' + team.role, 'Use {{baseUrl}}/path in a request. Changing the base requires everyone to re-enter their credentials.')
     if (team.admin) {
+      button('Members & access', members)
+      button('Security log', async () => {
+        const rows = await api('/audit')
+        panel('Security log', 'Latest 100 events')
+        for (const row of rows) {
+          content.append(node('p', new Date(row.time).toLocaleString() + ' · ' + row.actor + ' · ' + row.event + ' ' + row.subject))
+        }
+      })
       const base = field('Team base URL', env.base)
       button('Update URL for everyone', async () => {
         team = await api('/environment', { environment: env.name, base: base.value, previous: env.base })
@@ -226,7 +235,7 @@ function workspace(initial, team, revision) {
       })
       button('Invite teammate', async () => {
         const { code } = await api('/invite')
-        panel('One-time invitation', 'Send this code privately. Your teammate enters it on the sign-in page with a new username and password. Expires in 24 hours.')
+        panel('One-time invitation', 'Send this code privately. Your teammate enters it on the sign-in page with a new username and password. Expires in 24 hours. New members start as viewers.')
         field('Invitation code', code).select()
       })
     }
@@ -272,7 +281,42 @@ function workspace(initial, team, revision) {
       }
     }
   }
+  async function members() {
+    const rows = await api('/members')
+    panel('Members & access', 'Viewers can send requests. Editors can also publish. Changing permissions signs the member out everywhere.')
+    button('Cancel pending invitations', async () => {
+      await api('/cancel-invites')
+      modal.close()
+      notify('Pending invitations canceled')
+    })
+    for (const row of rows) {
+      const line = node('div', '', 'teamBar')
+      const role = document.createElement('select')
+      role.setAttribute('aria-label', 'Role for ' + row.username)
+      for (const name of ['Viewer','Editor','Disabled']) {
+        role.add(new Option(name, name))
+      }
+      role.value = row.role
+      const label = node('label', 'Production')
+      const production = document.createElement('input')
+      production.type = 'checkbox'
+      production.checked = !!row.production
+      label.append(production)
+      line.append(node('b', row.username), role, label)
+      button('Apply', async () => {
+        await api('/permissions', { username: row.username, role: role.value, production: production.checked })
+        await members()
+        $('teamError').textContent = 'Access updated for ' + row.username
+      }, line)
+      content.append(line)
+    }
+  }
+
   function share() {
+    if (team.role === 'Viewer') {
+      notify('Editor access required.')
+      return
+    }
     if (pending) {
       return
     }
@@ -340,11 +384,26 @@ function workspace(initial, team, revision) {
       diff.classList.add('comparison')
       to.nextSibling.after(diff)
     })
+    if (team.admin) {
+      button('Redact entire history', async () => {
+        if (!confirm('Permanently erase the contents and comments of every version of this request? Rotate exposed credentials separately.')) {
+          return
+        }
+        await api('/redact', { id, version: latest.version })
+        modal.close()
+        if (current === id) {
+          openRequest({})
+        }
+        await update('/refresh')
+      })
+    }
     for (const row of rows) {
       const details = document.createElement('details')
       details.append(node('summary', 'v' + row.version + ' · ' + when(row) + ' · ' + row.comment),
         node('code', JSON.stringify(row.item, null, 2)))
-      button('Restore as new version', () => publish({ id, version: latest.version, restore: row.version }), details)
+      if (team.role !== 'Viewer') {
+        button('Restore as new version', () => publish({ id, version: latest.version, restore: row.version }), details)
+      }
       content.append(details)
     }
   }
@@ -522,6 +581,7 @@ function workspace(initial, team, revision) {
     }
     current = item.id
     shared = item.shared ? item : null
+    $('publish').hidden = team.role === 'Viewer'
     $('versions').hidden = !shared
     $('versions').textContent = 'Versions · v' + item.version
     $('notes').textContent = item.documentation || ''
