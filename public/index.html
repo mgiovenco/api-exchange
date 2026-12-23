@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Exchange</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 36 36"><rect width="36" height="36" rx="9"/><path d="M6 13h23l-7-7M30 23H7l7 7"/></svg>API <b>Exchange</b></div>
+  <span class="workspace">Local workspace</span>
+  <span class="status">Node.js</span>
+  <button id="shortcuts" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">⌨</button>
+</header>
+<div class="layout">
+<aside>
+  <div class="strip" id="libraryTabs"><button class="active">Collections</button><button>History</button></div>
+  <button id="new">＋ New request</button>
+  <input type="search" id="filter" aria-label="Filter requests" placeholder="Search requests…">
+  <nav id="library" aria-label="Requests"></nav>
+  <button id="clear" hidden>Clear history</button>
+  <small class="foot">Stored in this browser</small>
+</aside>
+<main>
+  <div class="heading">
+    <div><small id="crumb">Examples</small><span> / </span><input id="name" aria-label="Request name" maxlength="70" placeholder="Untitled request"></div>
+    <button id="save">Save</button><button id="duplicate" hidden>Save as new</button><button id="remove" hidden>Delete</button>
+  </div>
+  <form id="request">
+    <select id="method" aria-label="HTTP method"></select>
+    <input id="url" required type="url" aria-label="Request URL" placeholder="https://api.example.com/users" autocomplete="off">
+    <button id="send">Send <span>↗</span></button>
+  </form>
+  <div class="strip" id="tabs">
+    <button class="active">Params <b id="pc"></b></button><button>Headers <b id="hc"></b></button><button>Body</button><button>Auth</button>
+  </div>
+  <div id="panes">
+    <div id="params"></div>
+    <div id="headers" hidden></div>
+    <div hidden>
+      <div class="line"><select id="format" aria-label="Request body format"><option>JSON</option><option>Text</option></select><small id="bodyInfo"></small></div>
+      <textarea id="body" spellcheck="false" aria-label="Request body" placeholder="Request body"></textarea>
+    </div>
+    <div hidden>
+      <label for="token">Bearer token</label>
+      <input type="password" id="token" autocomplete="off" placeholder="Paste a token for this request">
+      <small>Sent as Authorization. Cleared when switching requests and excluded from saves.</small>
+    </div>
+  </div>
+  <section>
+    <div class="line result"><h2>Response</h2><div id="metrics" role="status"></div></div>
+    <div class="line">
+      <div class="strip" id="views"><button class="active">Pretty</button><button>Raw</button><button>Headers <b id="rc"></b></button></div>
+      <button id="copy" disabled>Copy</button>
+    </div>
+    <pre id="output" tabindex="0"></pre>
+  </section>
+</main>
+</div>
+<dialog><h2>Keyboard shortcuts</h2>
+<p>Ctrl / ⌘ + Enter &nbsp; Send request</p>
+<p>Ctrl / ⌘ + S &nbsp; Save request</p>
+<p>Ctrl / ⌘ + K &nbsp; Search requests</p>
+<p>Escape &nbsp; Cancel pending request</p>
+<form method="dialog"><button>Close</button></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
