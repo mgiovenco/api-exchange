@@ -1,21 +1,33 @@
 <div id="workspace" class="layout">
 <aside>
-  <div class="strip" id="libraryTabs"><button class="active">Collections</button><button>History</button></div>
+  <div class="strip" id="libraryTabs"><button class="active">Collections</button><button>Recent</button></div>
   <button id="new"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New request</button>
   <div class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" id="filter" aria-label="Filter requests" placeholder="Search requests…"></div>
   <nav id="library" aria-label="Requests"></nav>
-  <button id="clear" hidden>Clear history</button>
+  <button id="clear" hidden>Clear recent</button>
   <button id="import" hidden>Import browser requests</button>
-  <small class="foot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>Encrypted SQLite library</small>
+  <small class="foot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>Private saves · Shared collections</small>
 </aside>
 <main>
+  <div class="teamBar">
+    <select id="environment" aria-label="Environment"></select>
+    <small id="base"></small>
+    <button id="settings">Team &amp; keys</button>
+    <button id="activity">Activity</button>
+    <button id="refresh" title="Refresh collections">Refresh</button>
+  </div>
+  <div class="teamBar">
+    <button id="publish">Publish to team</button>
+    <button id="versions" hidden>Versions</button>
+    <small id="notes"></small>
+  </div>
   <div class="heading">
     <div><small id="crumb">Examples</small><span> / </span><input id="name" aria-label="Request name" maxlength="70" placeholder="Untitled request"></div>
-    <button id="save"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l4 4v14H4ZM8 3v6h8V3M8 21v-7h8v7"/></svg>Save</button><button id="duplicate" hidden>Save as new</button><button id="remove" hidden>Delete</button>
+    <button id="save"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l4 4v14H4ZM8 3v6h8V3M8 21v-7h8v7"/></svg>Save privately</button><button id="duplicate" hidden>Save as new</button><button id="remove" hidden>Delete</button>
   </div>
   <form id="request" method="post">
     <select id="method" aria-label="HTTP method">{{methods}}</select>
-    <input id="url" required type="url" aria-label="Request URL" placeholder="https://api.example.com/users" autocomplete="off">
+    <input id="url" required type="text" aria-label="Request URL" placeholder="https://api.example.com/users" autocomplete="off">
     <button id="send">Send <span>↗</span></button>
   </form>
   <div class="strip" id="tabs">
@@ -56,6 +68,12 @@
 <p>Ctrl / ⌘ + K &nbsp; Search requests</p>
 <p>Escape &nbsp; Cancel pending request</p>
 <form method="dialog"><button>Close</button></form></dialog>
+<dialog id="teamDialog" aria-labelledby="teamTitle">
+  <form method="dialog"><button aria-label="Close">×</button></form>
+  <h2 id="teamTitle"></h2>
+  <div id="teamError" role="alert"></div>
+  <div id="teamContent"></div>
+</dialog>
 
 <template id="gridTemplate">
   <div class="table">

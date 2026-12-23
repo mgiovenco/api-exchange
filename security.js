@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, randomUUID, scrypt, createCipheriv, createDecipheriv } from 'node:crypto'
+import { createTeam } from './team.js'
 import { promisify } from 'node:util'
 
 const derive = promisify(scrypt)
@@ -33,11 +34,26 @@ export function createSecurity(filename) {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       username TEXT NOT NULL, salt BLOB NOT NULL, verifier BLOB NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS members (
+      username TEXT PRIMARY KEY, salt BLOB NOT NULL, verifier BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS requests (
       id TEXT PRIMARY KEY, encrypted BLOB NOT NULL, modified INTEGER NOT NULL
     );
   `)
   const owner = () => db.prepare('SELECT * FROM owner').get()
+  // Earlier databases belong to the original owner. Never publish those records.
+  if (!db.prepare('PRAGMA table_info(requests)').all().some(column => column.name === 'username')) {
+    db.exec("ALTER TABLE requests ADD COLUMN username TEXT NOT NULL DEFAULT ''")
+  }
+  if (owner()) {
+    db.prepare("UPDATE requests SET username = ? WHERE username = ''").run(owner().username)
+  }
+  const users = new WeakMap()
+  const user = key => users.get(key)
+  const admin = key => owner().username === user(key)
+  const team = createTeam(db, user, admin, seal, open)
   const sessions = new Map()
   let failures = []
   let authenticating = false
@@ -55,18 +71,25 @@ export function createSecurity(filename) {
   }
   const timer = setInterval(expire, 30000).unref()
 
-  async function login({ username, password }, setup) {
+  async function login({ username, password, invite }, setup) {
     failures = failures.filter(time => time > Date.now() - 60000)
     if (authenticating || failures.length >= 5) {
       fail(429, 'Wait a minute before trying again.')
     }
-    const account = owner()
-    if (setup === Boolean(account)) {
+    const first = owner()
+    if (setup === Boolean(first)) {
       fail(409, 'Account setup changed. Please reload.')
     }
     if (typeof username !== 'string' || !username.trim() || username.length > 64 ||
         typeof password !== 'string' || password.length < 12 || password.length > 256) {
       fail(400, 'Enter a username and a password of 12 to 256 characters.')
+    }
+    username = username.trim()
+    const account = first?.username === username ? first :
+      db.prepare('SELECT * FROM members WHERE username = ?').get(username)
+    const joining = !setup && Boolean(invite)
+    if (joining && (account || !db.prepare('SELECT 1 FROM invites WHERE code = ? AND expires > ?').get(invite, Date.now()))) {
+      fail(400, 'Invalid invitation or username already taken.')
     }
     const salt = account?.salt ?? randomBytes(16)
     authenticating = true
@@ -74,9 +97,14 @@ export function createSecurity(filename) {
       const key = await derive(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 })
       if (setup) {
         db.prepare('INSERT INTO owner VALUES (1, ?, ?, ?)').run(username.trim(), salt, seal(key, 'owner', true))
+      } else if (joining) {
+        if (!db.prepare('DELETE FROM invites WHERE code = ? AND expires > ?').run(invite, Date.now()).changes) {
+          fail(400, 'Invitation expired.')
+        }
+        db.prepare('INSERT INTO members VALUES (?, ?, ?)').run(username, salt, seal(key, 'member:' + username, true))
       } else {
         try {
-          open(key, 'owner', account.verifier)
+          open(key, account === first ? 'owner' : 'member:' + username, account.verifier)
           if (account.username !== username.trim()) {
             throw Error()
           }
@@ -88,6 +116,7 @@ export function createSecurity(filename) {
       }
       failures = []
       const token = randomBytes(32).toString('hex')
+      users.set(key, username)
       sessions.set(token, { key, until: Date.now() + idle })
       return { token }
     } finally {
@@ -95,18 +124,20 @@ export function createSecurity(filename) {
     }
   }
 
-  function unlock(token) {
+  function unlock(token, touch = true) {
     expire()
     const session = sessions.get(token)
     if (!session) {
       fail(401, 'Sign in to continue.')
     }
-    session.until = Date.now() + idle
+    if (touch) {
+      session.until = Date.now() + idle
+    }
     return session.key
   }
 
   function read(key, id) {
-    const row = db.prepare('SELECT encrypted FROM requests WHERE id = ?').get(id)
+    const row = db.prepare('SELECT encrypted FROM requests WHERE id = ? AND username = ?').get(id, user(key))
     if (!row) {
       fail(404, 'Request no longer exists.')
     }
@@ -114,7 +145,7 @@ export function createSecurity(filename) {
   }
 
   function list(key) {
-    return db.prepare('SELECT * FROM requests ORDER BY modified DESC').all().map(row => {
+    return db.prepare('SELECT * FROM requests WHERE username = ? ORDER BY modified DESC').all(user(key)).map(row => {
       const { name, method, url } = open(key, row.id, row.encrypted)
       return { id: row.id, name, method, url: new URL(url).origin }
     })
@@ -134,12 +165,12 @@ export function createSecurity(filename) {
     }
     const id = item.id || randomUUID()
     const encrypted = seal(key, id, { ...item, id })
-    db.prepare('INSERT OR REPLACE INTO requests VALUES (?, ?, ?)').run(id, encrypted, Date.now())
+    db.prepare('INSERT OR REPLACE INTO requests VALUES (?, ?, ?, ?)').run(id, encrypted, Date.now(), user(key))
     return id
   }
 
   return {
-    login, unlock, logout, read, list, save,
+    team, login, unlock, logout, read, list, save,
     importAll(key, items) {
       db.exec('BEGIN')
       try {
@@ -153,7 +184,7 @@ export function createSecurity(filename) {
       }
     },
     initialized: () => Boolean(owner()),
-    remove: id => db.prepare('DELETE FROM requests WHERE id = ?').run(id),
+    remove: (key, id) => db.prepare('DELETE FROM requests WHERE id = ? AND username = ?').run(id, user(key)),
     close() {
       clearInterval(timer)
       for (const token of sessions.keys()) {

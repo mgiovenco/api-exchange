@@ -14,13 +14,13 @@ export function loginPage(initialized) {
   if (initialized) {
     return login
   }
-  return login.replace('action="/login"', 'action="/setup"')
+  return login.replace('id="join"', 'id="join" hidden').replace('action="/login"', 'action="/setup"')
     .replace('>Sign in</h1>', '>Create your account</h1>')
     .replace('>Sign in</button>', '>Create account</button>')
     .replace('current-password', 'new-password')
     .replace('id="confirmGroup" hidden', 'id="confirmGroup"')
     .replace('id="repeat"', 'id="repeat" required')
-    .replace('Unlock your encrypted request library on this computer.',
+    .replace('Sign in to your team workspace and private library.',
       'Choose a unique password of at least 12 characters. Forgotten passwords cannot be recovered.')
 }
 
@@ -41,7 +41,7 @@ export function workspaceView(library, key, origin, action, data) {
     }
     id = library.save(key, { ...item, id: data.id || undefined })
   } else if (action === '/discard') {
-    library.remove(id)
+    library.remove(key, id)
     id = null
   } else if (action === '/workspace') {
     id = 'demo0'
@@ -49,8 +49,11 @@ export function workspaceView(library, key, origin, action, data) {
     runs.length = 0
   }
   const saved = library.list(key)
+  for (const [name, entries] of library.team?.groups().reverse() || []) {
+    groups.unshift(['Team · ' + name, entries])
+  }
   groups.push(['My requests', saved], ['Recent · origin only', runs])
-  const result = {}
+  const result = { team: library.team?.settings(key), revision: library.team?.revision() }
   if (action === '/workspace') {
     result.html = workspace.replace('{{methods}}', methods.map(m => '<option>' + m + '</option>').join(''))
   }
@@ -60,7 +63,7 @@ export function workspaceView(library, key, origin, action, data) {
       const entry = items.find(row => row.id === id)
       if (entry) {
         const editable = items === saved
-        item = { ...(editable ? library.read(key, id) : entry), group, editable }
+        item = { ...(editable ? library.read(key, id) : entry.shared ? library.team.read(id) : entry), group, editable }
         break
       }
     }
@@ -71,7 +74,7 @@ export function workspaceView(library, key, origin, action, data) {
       return ''
     }
     const buttons = items.map(row =>
-      `<button class="entry" data-id="${escape(row.id)}" title="${escape(row.url)}"><b class="${escape(row.method)}">${escape(row.method)}</b><span>${escape(row.name)}</span></button>`
+      `<button class="entry" data-version="${row.shared ? Number(row.version) : 0}" data-id="${escape(row.id)}" title="${escape(row.url)}"><b class="${escape(row.method)}">${escape(row.method)}</b><span>${escape(row.name)}</span></button>`
     ).join('')
     return `<h3 data-history="${items === runs}">${title}</h3>${buttons}`
   }).join('')

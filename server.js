@@ -110,7 +110,17 @@ export function createApp(filename = ':memory:') {
         }
         return json(res, 200, await library.login(data, path === '/setup'))
       }
-      const key = library.unlock(token)
+      const key = library.unlock(token, path !== '/changes')
+      if (path === '/changes') {
+        const revision = library.team.revision()
+        if (revision === data.revision) {
+          return json(res, 200, { revision })
+        }
+        return json(res, 200, workspaceView(library, key, 'http://' + host, '/refresh', {}))
+      }
+      if (['/publish','/versions','/activity','/invite','/credentials','/environment'].includes(path)) {
+        return json(res, 200, library.team.action(key, path, data))
+      }
       if (['/workspace', '/select', '/store', '/discard', '/refresh', '/clear'].includes(path)) {
         return json(res, 200, workspaceView(library, key, 'http://' + host, path, data))
       }
@@ -128,7 +138,7 @@ export function createApp(filename = ':memory:') {
         return json(res, 200, { id: library.save(key, data) })
       }
       if (path === '/delete') {
-        library.remove(data.id)
+        library.remove(key, data.id)
         return json(res, 200, {})
       }
       if (path !== '/exchange' && path !== '/send') {
@@ -136,8 +146,16 @@ export function createApp(filename = ':memory:') {
       }
       const controller = new AbortController()
       res.on('close', () => controller.abort())
-      const request = path === '/send' ? prepare(data) : data
-      const result = await sendRequest(request, controller.signal)
+      const resolved = library.team.resolve(key, data, 'http://' + host)
+      const request = path === '/send' ? prepare(resolved) : resolved
+      const started = performance.now()
+      let result
+      try {
+        result = await sendRequest(request, controller.signal)
+      } finally {
+        library.team.record(key, data, request, result?.status || (controller.signal.aborted ? 'Canceled' : 'Failed'),
+          performance.now() - started)
+      }
       json(res, 200, path === '/send' ? present(key, request, result, data.example) : result)
     } catch (error) {
       const status = error instanceof RangeError ? 413 : error.status || 400

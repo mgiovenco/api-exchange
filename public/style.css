@@ -325,3 +325,32 @@ h1 { margin: 6px 0; font-size: 32px; letter-spacing: -.9px }
   header { gap: 5px }
   aside { gap: 4px }
 }
+
+/* Shared workspace */
+.teamBar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:12px }
+.teamBar select, #teamDialog select, #teamDialog button, .teamBar button {
+  border:1px solid var(--line); border-radius:8px; padding:7px 10px; background:var(--panel);
+}
+.teamBar button:hover, #teamDialog button:hover { background:var(--chosen) }
+#base { margin-right:auto; overflow-wrap:anywhere }
+#publish, #versions { color:var(--blue) }
+#notes { white-space:pre-wrap; overflow-wrap:anywhere }
+#join { margin:12px 0 }
+summary { cursor:pointer }
+#teamDialog { width:min(680px,95vw); max-height:85vh; overflow-wrap:anywhere }
+#teamDialog form { float:right }
+#teamDialog h2 { margin:0 0 14px }
+#teamDialog p { color:var(--dim); line-height:1.5 }
+#teamDialog label { display:block; margin:14px 0 }
+#teamDialog input, #teamDialog textarea {
+  display:block; width:100%; margin-top:6px; border:1px solid var(--edge);
+  background:var(--side); padding:10px; border-radius:8px; color:var(--ink)
+}
+#teamDialog button { margin:4px; color:var(--blue) }
+#teamDialog details, .event { padding:12px 0; border-bottom:1px solid var(--edge) }
+.event { display:grid; gap:4px; justify-items:start }
+#teamDialog code { display:block; white-space:pre-wrap; margin:10px 0; background:var(--side); padding:10px }
+#teamError { color:var(--red) }
+
+nav h3, #crumb { overflow-wrap:anywhere }
+#crumb { max-width:38% }

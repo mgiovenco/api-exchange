@@ -30,7 +30,7 @@
   <form id="login" action="/login" method="post">
     <div class="eyebrow">LOCAL WORKSPACE</div>
     <h1 id="welcome">Sign in</h1>
-    <p id="instructions">Unlock your encrypted request library on this computer.</p>
+    <p id="instructions">Sign in to your team workspace and private library.</p>
     <label for="username">Username</label>
     <input id="username" name="username" maxlength="64" autocomplete="username" required>
     <label for="password">Password</label>
@@ -39,6 +39,11 @@
       <label for="repeat">Confirm password</label>
       <input id="repeat" type="password" autocomplete="new-password">
     </div>
+    <details id="join"><summary>Joining a team?</summary>
+      <label for="invite">Invitation code</label>
+      <input id="invite" type="password" autocomplete="off">
+      <small>Choose a new username and password above, then sign in.</small>
+    </details>
     <p id="loginError" role="alert"></p>
     <button id="enter">Sign in</button>
   </form>

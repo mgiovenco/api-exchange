@@ -1,53 +1,61 @@
 # API Exchange
 
-Build and send HTTP requests from your browser. Node.js contacts the API and saves your requests in a local SQLite database.
+A shared HTTP client for a small, trusted team. Everyone edits the same collections. Each person has a private request library and their own credentials. The app uses Node.js, SQLite and plain browser JavaScript with no npm dependencies.
 
-## Quick start
+## Start
 
-Use **Node.js 22.13 or newer**. All dependencies are built into Node.js, so you can skip `npm install`.
+1. Use Node.js 22.13 or newer. If upgrading, stop Node and back up `~/.api-exchange/workspace.sqlite` first.
+2. Run `npm start`. Open [the workspace](http://127.0.0.1:3010) or use the address printed if you set `PORT`.
+3. The first account owns the workspace. Choose a password of 12–256 characters and keep it safe. There is no recovery. Existing owners can sign in as before. Their old requests stay private.
 
-1. Run `npm start` from the project directory.
-2. Open [API Exchange](http://127.0.0.1:3010) or use the address printed in the terminal if you set `PORT`.
-3. Create your local account. Save your password (12–256 characters) in a password manager. **There is no password recovery.**
+Try **Service status** locally. Set the `code` parameter to `503` and click **Send**. Try **Echo JSON** to compare the request body with the response.
 
-The server listens only on `127.0.0.1`. Keep it running while you use the app.
+## Invite a teammate
 
-## Try a request
+Run one Node process on one trusted machine. Everyone needs the same instance. The owner opens **Team & keys → Invite teammate** and privately shares the single-use code, valid for 24 hours. The recipient opens **Joining a team?**, enters the code, chooses a new username and password, then signs in.
 
-- **Service status** runs locally when you sign in. Under **Params**, change `code` to `503` and click **Send** to see an error response.
-- **Echo JSON** returns what you send. Edit the **Body**, click **Send**, then compare **Pretty**, **Raw** and **Headers**.
-- **Live APIs** includes GitHub and New York Fed examples. Neither needs an API key. External requests run only when you click **Send**.
+The app listens only on IPv4 loopback. For a private pilot, teammates with authorized SSH forwarding access can run this on their own computer, replacing the example destination.
 
-For your own API, choose **New request**, select a method and enter the full URL. Use **Auth** for a bearer token or client ID. Click **Save** to add it to **My requests**.
+```sh
+ssh -N -L 127.0.0.1:3010:127.0.0.1:3010 user@team-host
+```
 
-Use HTTPS for remote services and check the destination before sending. **Cancel** stops waiting for a response. It cannot undo changes the API already made.
+Use the same port at both ends. Open the local address above while the tunnel is active. Use separate OS accounts with restricted forwarding access. Keep the database and host account private. Do not expose this development server directly to the internet.
 
-## What gets saved
+## Share a request
 
-| Data | Where it goes |
+1. Select **Development**, **QA**, **UAT** or **Production**. In **Team & keys**, the owner sets that environment’s HTTPS base URL. Each user saves their own credentials there. Saving replaces all four personal fields.
+2. Choose **New request**, enter a name and use a URL such as `{{baseUrl}}/accounts/123`. In **Headers**, use the placeholders below. Leave the personal **Auth** fields empty when publishing.
+3. Choose **Publish to team**. Enter a collection path like `Banking / Accounts`, documentation and an optional change comment. Review every field for secrets before publishing. **Save** alone keeps a direct-URL request private.
+4. Select a shared request and click **Save team version** after editing. The sidebar refreshes every 15 seconds while active. **Refresh** updates it immediately without replacing your draft.
+
+| Header | Example value |
 | --- | --- |
-| Saved requests | SQLite stores the URL, query parameters, method, enabled headers, applicable body and client ID. |
-| Credentials | The **Auth** bearer token is saved only if you opt in. An enabled `Authorization` header is always saved. |
-| History | Node keeps summaries in memory for the session. Response bodies are never saved to the library. |
+| Authorization | `Bearer {{accessToken}}` |
+| X-Client-ID | `{{clientId}}` |
+| X-API-Key | `{{apiKey}}` |
 
-The database lives at `~/.api-exchange/workspace.sqlite` under your home directory. Stop the server before backing it up. Node encrypts each request with AES-256-GCM using a key derived from your password with scrypt. The username, salt, record IDs and timestamps remain visible.
+`{{password}}` is also available as a complete header value. Credentials are resolved on the server only for the selected environment’s origin. Changing the base URL requires updating personal credentials. A literal request URL stays fixed when you switch environments.
 
-The browser keeps a session token in `sessionStorage`. The encryption key stays in Node memory. Sign out when finished. Restarting Node or going 30 minutes without a workspace API call ends the session and discards unsaved edits.
+Once a teammate joins, outbound requests are limited to configured HTTPS origins, the built-in GitHub and New York Fed origins, and local demo endpoints. Only approve trusted origins. Check the destination before sending. Canceling cannot reverse changes already made by the API.
 
-If you used an older version, choose **Import browser requests** in the same browser at the same address and port. A successful import removes the old browser copies.
+## History and privacy
 
-## How a request works
+- **Versions** shows authors, times, comments and snapshots. Compare any two versions. Restore appends a new version. A stale save opens a comparison with the latest version so you can review the draft before retrying.
+- **Activity → Changes** includes archived requests. Open one to restore it. All members can read and edit all team requests. Shared definitions and comments remain in SQLite as plain text. Common credential fields are checked, but arbitrary pasted secrets can still be published.
+- **Activity → Executions** persists user, time, request label, source version, method, selected environment, status and duration. Personal names are hidden. Edited drafts can differ from their source version. Request and response payloads are excluded. **Recent** is a separate, temporary per-session list.
+- Personal requests and credential sets use AES-256-GCM with per-user password-derived keys. The browser holds a session token in `sessionStorage`. Sign out when finished. Sessions expire after 30 minutes of inactivity or a server restart.
+- This is a trusted-team prototype. There is no member revocation UI, SSO, automatic history pruning or independent security review. Restrict access to the host and outbound network before handling sensitive data.
 
-1. [public/ui.js](public/ui.js) reads the form and posts it to `/send`.
-2. [server.js](server.js) routes the request and calls [security.js](security.js) to check the session.
-3. [api.js](api.js) prepares the headers and body, calls the destination with Node’s `fetch()` and formats the response.
-4. The browser displays the result using the [HTML views](views/) and [stylesheet](public/style.css).
+## Code guide
 
-Run `npm test` to run the [offline tests](test/) for requests, sign-in and encrypted storage.
+| File | Responsibility |
+| --- | --- |
+| [server.js](server.js) | HTTP routes, session checks, demos and dispatch |
+| [api.js](api.js) | Workspace rendering, request preparation, Node fetch and response formatting |
+| [security.js](security.js) | Accounts, sessions, encryption and private requests |
+| [team.js](team.js) | Collections, versions, environments, personal placeholders and activity |
+| [public/ui.js](public/ui.js) | Editor, team dialogs and browser interactions |
+| [views](views/) and [stylesheet](public/style.css) | HTML and themes |
 
-## Limits
-
-- Requests time out after 15 seconds. Redirects are shown directly.
-- The full request sent to Node and the decoded response preview each have a 1 MiB limit.
-- Responses display as UTF-8 text. Use **Raw** to check large numbers that **Pretty** may round.
-- Binary uploads and cookie storage for destination APIs are unsupported.
+Run `npm test` for the [offline tests](test/). Requests time out after 15 seconds. Request envelopes and response previews are each limited to 1 MiB. Redirects are displayed directly. Responses are UTF-8 text. Use **Raw** for precise large numbers.
